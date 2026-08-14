@@ -1,0 +1,888 @@
+     1→import type { ProviderInfo } from '~/types/model';
+     2→import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+     3→import type { KeyboardEvent } from 'react';
+     4→import type { ModelInfo } from '~/lib/modules/llm/types';
+     5→import { classNames } from '~/utils/classNames';
+     6→import { LOCAL_PROVIDERS } from '~/lib/stores/settings';
+     7→import { AnimatePresence, motion } from 'framer-motion';
+     8→
+     9→// Fuzzy search utilities
+    10→const levenshteinDistance = (str1: string, str2: string): number => {
+    11→  const matrix = [];
+    12→
+    13→  for (let i = 0; i <= str2.length; i++) {
+    14→    matrix[i] = [i];
+    15→  }
+    16→
+    17→  for (let j = 0; j <= str1.length; j++) {
+    18→    matrix[0][j] = j;
+    19→  }
+    20→
+    21→  for (let i = 1; i <= str2.length; i++) {
+    22→    for (let j = 1; j <= str1.length; j++) {
+    23→      if (str2.charAt(i - 1) === str1.charAt(j - 1)) {
+    24→        matrix[i][j] = matrix[i - 1][j - 1];
+    25→      } else {
+    26→        matrix[i][j] = Math.min(matrix[i - 1][j - 1] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j] + 1);
+    27→      }
+    28→    }
+    29→  }
+    30→
+    31→  return matrix[str2.length][str1.length];
+    32→};
+    33→
+    34→const fuzzyMatch = (query: string, text: string): { score: number; matches: boolean } => {
+    35→  if (!query) {
+    36→    return { score: 0, matches: true };
+    37→  }
+    38→
+    39→  if (!text) {
+    40→    return { score: 0, matches: false };
+    41→  }
+    42→
+    43→  const queryLower = query.toLowerCase();
+    44→  const textLower = text.toLowerCase();
+    45→
+    46→  // Exact substring match gets highest score
+    47→  if (textLower.includes(queryLower)) {
+    48→    return { score: 100 - (textLower.indexOf(queryLower) / textLower.length) * 20, matches: true };
+    49→  }
+    50→
+    51→  // Fuzzy match with reasonable threshold
+    52→  const distance = levenshteinDistance(queryLower, textLower);
+    53→  const maxLen = Math.max(queryLower.length, textLower.length);
+    54→  const similarity = 1 - distance / maxLen;
+    55→
+    56→  return {
+    57→    score: similarity > 0.6 ? similarity * 80 : 0,
+    58→    matches: similarity > 0.6,
+    59→  };
+    60→};
+    61→
+    62→const highlightText = (text: string, query: string): string => {
+    63→  if (!query) {
+    64→    return text;
+    65→  }
+    66→
+    67→  const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    68→
+    69→  return text.replace(regex, '<mark class="bg-yellow-200 dark:bg-yellow-800 text-current">$1</mark>');
+    70→};
+    71→
+    72→const formatContextSize = (tokens: number): string => {
+    73→  if (tokens >= 1000000) {
+    74→    return `${(tokens / 1000000).toFixed(1)}M`;
+    75→  }
+    76→
+    77→  if (tokens >= 1000) {
+    78→    return `${(tokens / 1000).toFixed(0)}K`;
+    79→  }
+    80→
+    81→  return tokens.toString();
+    82→};
+    83→
+    84→interface ModelSelectorProps {
+    85→  model?: string;
+    86→  setModel?: (model: string) => void;
+    87→  provider?: ProviderInfo;
+    88→  setProvider?: (provider: ProviderInfo) => void;
+    89→  modelList: ModelInfo[];
+    90→  providerList: ProviderInfo[];
+    91→  apiKeys: Record<string, string>;
+    92→  modelLoading?: string;
+    93→}
+    94→
+    95→// Helper function to determine if a model is likely free
+    96→const isModelLikelyFree = (model: ModelInfo, providerName?: string): boolean => {
+    97→  // OpenRouter models with zero pricing in the label
+    98→  if (providerName === 'OpenRouter' && model.label.includes('in:$0.00') && model.label.includes('out:$0.00')) {
+    99→    return true;
+   100→  }
+   101→
+   102→  // Models with "free" in the name or label
+   103→  if (model.name.toLowerCase().includes('free') || model.label.toLowerCase().includes('free')) {
+   104→    return true;
+   105→  }
+   106→
+   107→  return false;
+   108→};
+   109→
+   110→export const ModelSelector = ({
+   111→  model,
+   112→  setModel,
+   113→  provider,
+   114→  setProvider,
+   115→  modelList,
+   116→  providerList,
+   117→  modelLoading,
+   118→}: ModelSelectorProps) => {
+   119→  const [modelSearchQuery, setModelSearchQuery] = useState('');
+   120→  const [debouncedModelSearchQuery, setDebouncedModelSearchQuery] = useState('');
+   121→  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
+   122→  const [focusedModelIndex, setFocusedModelIndex] = useState(-1);
+   123→  const modelSearchInputRef = useRef<HTMLInputElement>(null);
+   124→  const modelOptionsRef = useRef<(HTMLDivElement | null)[]>([]);
+   125→  const modelDropdownRef = useRef<HTMLDivElement>(null);
+   126→  const [providerSearchQuery, setProviderSearchQuery] = useState('');
+   127→  const [debouncedProviderSearchQuery, setDebouncedProviderSearchQuery] = useState('');
+   128→  const [isProviderDropdownOpen, setIsProviderDropdownOpen] = useState(false);
+   129→  const [focusedProviderIndex, setFocusedProviderIndex] = useState(-1);
+   130→  const providerSearchInputRef = useRef<HTMLInputElement>(null);
+   131→  const providerOptionsRef = useRef<(HTMLDivElement | null)[]>([]);
+   132→  const providerDropdownRef = useRef<HTMLDivElement>(null);
+   133→  const [showFreeModelsOnly, setShowFreeModelsOnly] = useState(false);
+   134→
+   135→  type ConnectionStatus = 'unknown' | 'connected' | 'disconnected';
+   136→
+   137→  const [localProviderStatus, setLocalProviderStatus] = useState<Record<string, ConnectionStatus>>({});
+   138→
+   139→  // Check connectivity of local providers when provider list changes
+   140→  useEffect(() => {
+   141→    const checkLocalProviders = async () => {
+   142→      const statuses: Record<string, 'connected' | 'disconnected'> = {};
+   143→
+   144→      for (const p of providerList) {
+   145→        if (!LOCAL_PROVIDERS.includes(p.name)) {
+   146→          continue;
+   147→        }
+   148→
+   149→        // If the provider has models loaded, it's connected
+   150→        const hasModels = modelList.some((m) => m.provider === p.name);
+   151→
+   152→        statuses[p.name] = hasModels ? 'connected' : 'disconnected';
+   153→      }
+   154→
+   155→      setLocalProviderStatus(statuses);
+   156→    };
+   157→
+   158→    checkLocalProviders();
+   159→  }, [providerList, modelList]);
+   160→
+   161→  // Debounce search queries
+   162→  useEffect(() => {
+   163→    const timer = setTimeout(() => {
+   164→      setDebouncedModelSearchQuery(modelSearchQuery);
+   165→    }, 150);
+   166→
+   167→    return () => clearTimeout(timer);
+   168→  }, [modelSearchQuery]);
+   169→
+   170→  useEffect(() => {
+   171→    const timer = setTimeout(() => {
+   172→      setDebouncedProviderSearchQuery(providerSearchQuery);
+   173→    }, 150);
+   174→
+   175→    return () => clearTimeout(timer);
+   176→  }, [providerSearchQuery]);
+   177→
+   178→  useEffect(() => {
+   179→    const handleClickOutside = (event: MouseEvent) => {
+   180→      if (modelDropdownRef.current && !modelDropdownRef.current.contains(event.target as Node)) {
+   181→        setIsModelDropdownOpen(false);
+   182→        setModelSearchQuery('');
+   183→      }
+   184→
+   185→      if (providerDropdownRef.current && !providerDropdownRef.current.contains(event.target as Node)) {
+   186→        setIsProviderDropdownOpen(false);
+   187→        setProviderSearchQuery('');
+   188→      }
+   189→    };
+   190→
+   191→    document.addEventListener('mousedown', handleClickOutside);
+   192→
+   193→    return () => document.removeEventListener('mousedown', handleClickOutside);
+   194→  }, []);
+   195→
+   196→  const filteredModels = useMemo(() => {
+   197→    const baseModels = [...modelList].filter((e) => e.provider === provider?.name && e.name);
+   198→
+   199→    return baseModels
+   200→      .filter((model) => {
+   201→        // Apply free models filter
+   202→        if (showFreeModelsOnly && !isModelLikelyFree(model, provider?.name)) {
+   203→          return false;
+   204→        }
+   205→
+   206→        return true;
+   207→      })
+   208→      .map((model) => {
+   209→        // Calculate search scores for fuzzy matching
+   210→        const labelMatch = fuzzyMatch(debouncedModelSearchQuery, model.label);
+   211→        const nameMatch = fuzzyMatch(debouncedModelSearchQuery, model.name);
+   212→        const contextMatch = fuzzyMatch(debouncedModelSearchQuery, formatContextSize(model.maxTokenAllowed));
+   213→
+   214→        const bestScore = Math.max(labelMatch.score, nameMatch.score, contextMatch.score);
+   215→        const matches = labelMatch.matches || nameMatch.matches || contextMatch.matches || !debouncedModelSearchQuery; // Show all if no query
+   216→
+   217→        return {
+   218→          ...model,
+   219→          searchScore: bestScore,
+   220→          searchMatches: matches,
+   221→          highlightedLabel: highlightText(model.label, debouncedModelSearchQuery),
+   222→          highlightedName: highlightText(model.name, debouncedModelSearchQuery),
+   223→        };
+   224→      })
+   225→      .filter((model) => model.searchMatches)
+   226→      .sort((a, b) => {
+   227→        // When searching, sort by relevance (highest score first).
+   228→        // When not searching, preserve the source order, which is defined
+   229→        // per-provider as latest (top) → oldest (bottom).
+   230→        if (debouncedModelSearchQuery) {
+   231→          return b.searchScore - a.searchScore;
+   232→        }
+   233→
+   234→        return 0;
+   235→      });
+   236→  }, [modelList, provider?.name, showFreeModelsOnly, debouncedModelSearchQuery]);
+   237→
+   238→  const filteredProviders = useMemo(() => {
+   239→    if (!debouncedProviderSearchQuery) {
+   240→      return providerList;
+   241→    }
+   242→
+   243→    return providerList
+   244→      .map((provider) => {
+   245→        const match = fuzzyMatch(debouncedProviderSearchQuery, provider.name);
+   246→        return {
+   247→          ...provider,
+   248→          searchScore: match.score,
+   249→          searchMatches: match.matches,
+   250→          highlightedName: highlightText(provider.name, debouncedProviderSearchQuery),
+   251→        };
+   252→      })
+   253→      .filter((provider) => provider.searchMatches)
+   254→      .sort((a, b) => b.searchScore - a.searchScore);
+   255→  }, [providerList, debouncedProviderSearchQuery]);
+   256→
+   257→  // Reset free models filter when provider changes
+   258→  useEffect(() => {
+   259→    setShowFreeModelsOnly(false);
+   260→  }, [provider?.name]);
+   261→
+   262→  useEffect(() => {
+   263→    setFocusedModelIndex(-1);
+   264→  }, [debouncedModelSearchQuery, isModelDropdownOpen, showFreeModelsOnly]);
+   265→
+   266→  useEffect(() => {
+   267→    setFocusedProviderIndex(-1);
+   268→  }, [debouncedProviderSearchQuery, isProviderDropdownOpen]);
+   269→
+   270→  // Clear search functions
+   271→  const clearModelSearch = useCallback(() => {
+   272→    setModelSearchQuery('');
+   273→    setDebouncedModelSearchQuery('');
+   274→
+   275→    if (modelSearchInputRef.current) {
+   276→      modelSearchInputRef.current.focus();
+   277→    }
+   278→  }, []);
+   279→
+   280→  const clearProviderSearch = useCallback(() => {
+   281→    setProviderSearchQuery('');
+   282→    setDebouncedProviderSearchQuery('');
+   283→
+   284→    if (providerSearchInputRef.current) {
+   285→      providerSearchInputRef.current.focus();
+   286→    }
+   287→  }, []);
+   288→
+   289→  useEffect(() => {
+   290→    if (isModelDropdownOpen && modelSearchInputRef.current) {
+   291→      modelSearchInputRef.current.focus();
+   292→    }
+   293→  }, [isModelDropdownOpen]);
+   294→
+   295→  useEffect(() => {
+   296→    if (isProviderDropdownOpen && providerSearchInputRef.current) {
+   297→      providerSearchInputRef.current.focus();
+   298→    }
+   299→  }, [isProviderDropdownOpen]);
+   300→
+   301→  const handleModelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+   302→    if (!isModelDropdownOpen) {
+   303→      return;
+   304→    }
+   305→
+   306→    switch (e.key) {
+   307→      case 'ArrowDown':
+   308→        e.preventDefault();
+   309→        setFocusedModelIndex((prev) => (prev + 1 >= filteredModels.length ? 0 : prev + 1));
+   310→        break;
+   311→      case 'ArrowUp':
+   312→        e.preventDefault();
+   313→        setFocusedModelIndex((prev) => (prev - 1 < 0 ? filteredModels.length - 1 : prev - 1));
+   314→        break;
+   315→      case 'Enter':
+   316→        e.preventDefault();
+   317→
+   318→        if (focusedModelIndex >= 0 && focusedModelIndex < filteredModels.length) {
+   319→          const selectedModel = filteredModels[focusedModelIndex];
+   320→          setModel?.(selectedModel.name);
+   321→          setIsModelDropdownOpen(false);
+   322→          setModelSearchQuery('');
+   323→          setDebouncedModelSearchQuery('');
+   324→        }
+   325→
+   326→        break;
+   327→      case 'Escape':
+   328→        e.preventDefault();
+   329→        setIsModelDropdownOpen(false);
+   330→        setModelSearchQuery('');
+   331→        setDebouncedModelSearchQuery('');
+   332→        break;
+   333→      case 'Tab':
+   334→        if (!e.shiftKey && focusedModelIndex === filteredModels.length - 1) {
+   335→          setIsModelDropdownOpen(false);
+   336→        }
+   337→
+   338→        break;
+   339→      case 'k':
+   340→        if (e.ctrlKey || e.metaKey) {
+   341→          e.preventDefault();
+   342→          clearModelSearch();
+   343→        }
+   344→
+   345→        break;
+   346→    }
+   347→  };
+   348→
+   349→  const handleProviderKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+   350→    if (!isProviderDropdownOpen) {
+   351→      return;
+   352→    }
+   353→
+   354→    switch (e.key) {
+   355→      case 'ArrowDown':
+   356→        e.preventDefault();
+   357→        setFocusedProviderIndex((prev) => (prev + 1 >= filteredProviders.length ? 0 : prev + 1));
+   358→        break;
+   359→      case 'ArrowUp':
+   360→        e.preventDefault();
+   361→        setFocusedProviderIndex((prev) => (prev - 1 < 0 ? filteredProviders.length - 1 : prev - 1));
+   362→        break;
+   363→      case 'Enter':
+   364→        e.preventDefault();
+   365→
+   366→        if (focusedProviderIndex >= 0 && focusedProviderIndex < filteredProviders.length) {
+   367→          const selectedProvider = filteredProviders[focusedProviderIndex];
+   368→
+   369→          if (setProvider) {
+   370→            setProvider(selectedProvider);
+   371→
+   372→            const firstModel = modelList.find((m) => m.provider === selectedProvider.name);
+   373→
+   374→            if (firstModel && setModel) {
+   375→              setModel(firstModel.name);
+   376→            }
+   377→          }
+   378→
+   379→          setIsProviderDropdownOpen(false);
+   380→          setProviderSearchQuery('');
+   381→          setDebouncedProviderSearchQuery('');
+   382→        }
+   383→
+   384→        break;
+   385→      case 'Escape':
+   386→        e.preventDefault();
+   387→        setIsProviderDropdownOpen(false);
+   388→        setProviderSearchQuery('');
+   389→        setDebouncedProviderSearchQuery('');
+   390→        break;
+   391→      case 'Tab':
+   392→        if (!e.shiftKey && focusedProviderIndex === filteredProviders.length - 1) {
+   393→          setIsProviderDropdownOpen(false);
+   394→        }
+   395→
+   396→        break;
+   397→      case 'k':
+   398→        if (e.ctrlKey || e.metaKey) {
+   399→          e.preventDefault();
+   400→          clearProviderSearch();
+   401→        }
+   402→
+   403→        break;
+   404→    }
+   405→  };
+   406→
+   407→  useEffect(() => {
+   408→    if (focusedModelIndex >= 0 && modelOptionsRef.current[focusedModelIndex]) {
+   409→      modelOptionsRef.current[focusedModelIndex]?.scrollIntoView({ block: 'nearest' });
+   410→    }
+   411→  }, [focusedModelIndex]);
+   412→
+   413→  useEffect(() => {
+   414→    if (focusedProviderIndex >= 0 && providerOptionsRef.current[focusedProviderIndex]) {
+   415→      providerOptionsRef.current[focusedProviderIndex]?.scrollIntoView({ block: 'nearest' });
+   416→    }
+   417→  }, [focusedProviderIndex]);
+   418→
+   419→  useEffect(() => {
+   420→    if (providerList.length === 0) {
+   421→      return;
+   422→    }
+   423→
+   424→    if (provider && !providerList.some((p) => p.name === provider.name)) {
+   425→      const firstEnabledProvider = providerList[0];
+   426→      setProvider?.(firstEnabledProvider);
+   427→
+   428→      const firstModel = modelList.find((m) => m.provider === firstEnabledProvider.name);
+   429→
+   430→      if (firstModel) {
+   431→        setModel?.(firstModel.name);
+   432→      }
+   433→    }
+   434→  }, [providerList, provider, setProvider, modelList, setModel]);
+   435→
+   436→  if (providerList.length === 0) {
+   437→    return (
+   438→      <div className="mb-2 p-4 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-prompt-background text-bolt-elements-textPrimary">
+   439→        <p className="text-center">
+   440→          No providers are currently enabled. Please enable at least one provider in the settings to start using the
+   441→          chat.
+   442→        </p>
+   443→      </div>
+   444→    );
+   445→  }
+   446→
+   447→  return (
+   448→    <div className="flex gap-2 flex-col sm:flex-row">
+   449→      {/* Provider Combobox */}
+   450→      <div className="relative flex w-full" onKeyDown={handleProviderKeyDown} ref={providerDropdownRef}>
+   451→        <div
+   452→          className={classNames(
+   453→            'w-full p-2 rounded-lg border border-bolt-elements-borderColor',
+   454→            'bg-bolt-elements-prompt-background text-bolt-elements-textPrimary',
+   455→            'focus-within:outline-none focus-within:ring-2 focus-within:ring-bolt-elements-focus',
+   456→            'transition-all cursor-pointer',
+   457→            isProviderDropdownOpen ? 'ring-2 ring-bolt-elements-focus' : undefined,
+   458→          )}
+   459→          onClick={() => setIsProviderDropdownOpen(!isProviderDropdownOpen)}
+   460→          onKeyDown={(e) => {
+   461→            if (e.key === 'Enter' || e.key === ' ') {
+   462→              e.preventDefault();
+   463→              setIsProviderDropdownOpen(!isProviderDropdownOpen);
+   464→            }
+   465→          }}
+   466→          role="combobox"
+   467→          aria-expanded={isProviderDropdownOpen}
+   468→          aria-controls="provider-listbox"
+   469→          aria-haspopup="listbox"
+   470→          tabIndex={0}
+   471→        >
+   472→          <div className="flex items-center justify-between">
+   473→            <div className="flex items-center gap-2 truncate">
+   474→              {provider?.name && LOCAL_PROVIDERS.includes(provider.name) && (
+   475→                <span
+   476→                  className={classNames(
+   477→                    'inline-block w-2 h-2 rounded-full flex-shrink-0',
+   478→                    localProviderStatus[provider.name] === 'connected'
+   479→                      ? 'bg-green-500'
+   480→                      : localProviderStatus[provider.name] === 'disconnected'
+   481→                        ? 'bg-red-400'
+   482→                        : 'bg-bolt-elements-textTertiary',
+   483→                  )}
+   484→                  title={
+   485→                    localProviderStatus[provider.name] === 'connected'
+   486→                      ? `${provider.name} is running`
+   487→                      : localProviderStatus[provider.name] === 'disconnected'
+   488→                        ? `${provider.name} is not reachable`
+   489→                        : 'Checking...'
+   490→                  }
+   491→                />
+   492→              )}
+   493→              {provider?.name || 'Select provider'}
+   494→            </div>
+   495→            <div
+   496→              className={classNames(
+   497→                'i-ph:caret-down w-4 h-4 text-bolt-elements-textSecondary opacity-75',
+   498→                isProviderDropdownOpen ? 'rotate-180' : undefined,
+   499→              )}
+   500→            />
+   501→          </div>
+   502→        </div>
+   503→
+   504→        <AnimatePresence>
+   505→        {isProviderDropdownOpen && (
+   506→          <motion.div
+   507→            key="provider-listbox"
+   508→            initial={{ opacity: 0, scale: 0.97, y: -4 }}
+   509→            animate={{ opacity: 1, scale: 1, y: 0 }}
+   510→            exit={{ opacity: 0, scale: 0.97, y: -4 }}
+   511→            transition={{ duration: 0.18, ease: 'easeOut' }}
+   512→            style={{ transformOrigin: 'top' }}
+   513→            className="absolute z-20 w-full mt-1 py-1 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 shadow-lg"
+   514→            role="listbox"
+   515→            id="provider-listbox"
+   516→          >
+   517→            <div className="px-2 pb-2">
+   518→              <div className="relative">
+   519→                <input
+   520→                  ref={providerSearchInputRef}
+   521→                  type="text"
+   522→                  value={providerSearchQuery}
+   523→                  onChange={(e) => setProviderSearchQuery(e.target.value)}
+   524→                  placeholder="Search providers... (⌘K to clear)"
+   525→                  className={classNames(
+   526→                    'w-full pl-8 pr-8 py-1.5 rounded-md text-sm',
+   527→                    'bg-bolt-elements-background-depth-2 border border-bolt-elements-borderColor',
+   528→                    'text-bolt-elements-textPrimary placeholder:text-bolt-elements-textTertiary',
+   529→                    'focus:outline-none focus:ring-2 focus:ring-bolt-elements-focus',
+   530→                    'transition-all',
+   531→                  )}
+   532→                  onClick={(e) => e.stopPropagation()}
+   533→                  role="searchbox"
+   534→                  aria-label="Search providers"
+   535→                />
+   536→                <div className="absolute left-2.5 top-1/2 -translate-y-1/2">
+   537→                  <span className="i-ph:magnifying-glass text-bolt-elements-textTertiary" />
+   538→                </div>
+   539→                {providerSearchQuery && (
+   540→                  <button
+   541→                    type="button"
+   542→                    onClick={(e) => {
+   543→                      e.stopPropagation();
+   544→                      clearProviderSearch();
+   545→                    }}
+   546→                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-bolt-elements-background-depth-3 transition-colors"
+   547→                    aria-label="Clear search"
+   548→                  >
+   549→                    <span className="i-ph:x text-bolt-elements-textTertiary text-xs" />
+   550→                  </button>
+   551→                )}
+   552→              </div>
+   553→            </div>
+   554→
+   555→            <div
+   556→              className={classNames(
+   557→                'max-h-60 overflow-y-auto',
+   558→                'sm:scrollbar-none',
+   559→                '[&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar]:h-2',
+   560→                '[&::-webkit-scrollbar-thumb]:bg-bolt-elements-borderColor',
+   561→                '[&::-webkit-scrollbar-thumb]:hover:bg-bolt-elements-borderColorHover',
+   562→                '[&::-webkit-scrollbar-thumb]:rounded-full',
+   563→                '[&::-webkit-scrollbar-track]:bg-bolt-elements-background-depth-2',
+   564→                '[&::-webkit-scrollbar-track]:rounded-full',
+   565→                'sm:[&::-webkit-scrollbar]:w-1.5 sm:[&::-webkit-scrollbar]:h-1.5',
+   566→                'sm:hover:[&::-webkit-scrollbar-thumb]:bg-bolt-elements-borderColor/50',
+   567→                'sm:hover:[&::-webkit-scrollbar-thumb:hover]:bg-bolt-elements-borderColor',
+   568→                'sm:[&::-webkit-scrollbar-track]:bg-transparent',
+   569→              )}
+   570→            >
+   571→              {filteredProviders.length === 0 ? (
+   572→                <div className="px-3 py-3 text-sm">
+   573→                  <div className="text-bolt-elements-textTertiary mb-1">
+   574→                    {debouncedProviderSearchQuery
+   575→                      ? `No providers match "${debouncedProviderSearchQuery}"`
+   576→                      : 'No providers found'}
+   577→                  </div>
+   578→                  {debouncedProviderSearchQuery && (
+   579→                    <div className="text-xs text-bolt-elements-textTertiary">
+   580→                      Try searching for provider names like "OpenAI", "Anthropic", or "Google"
+   581→                    </div>
+   582→                  )}
+   583→                </div>
+   584→              ) : (
+   585→                filteredProviders.map((providerOption, index) => (
+   586→                  <div
+   587→                    ref={(el) => (providerOptionsRef.current[index] = el)}
+   588→                    key={providerOption.name}
+   589→                    role="option"
+   590→                    aria-selected={provider?.name === providerOption.name}
+   591→                    className={classNames(
+   592→                      'px-3 py-2 text-sm cursor-pointer',
+   593→                      'hover:bg-bolt-elements-background-depth-3',
+   594→                      'text-bolt-elements-textPrimary',
+   595→                      'outline-none',
+   596→                      provider?.name === providerOption.name || focusedProviderIndex === index
+   597→                        ? 'bg-bolt-elements-background-depth-2'
+   598→                        : undefined,
+   599→                      focusedProviderIndex === index ? 'ring-1 ring-inset ring-bolt-elements-focus' : undefined,
+   600→                    )}
+   601→                    onClick={(e) => {
+   602→                      e.stopPropagation();
+   603→
+   604→                      if (setProvider) {
+   605→                        setProvider(providerOption);
+   606→
+   607→                        const firstModel = modelList.find((m) => m.provider === providerOption.name);
+   608→
+   609→                        if (firstModel && setModel) {
+   610→                          setModel(firstModel.name);
+   611→                        }
+   612→                      }
+   613→
+   614→                      setIsProviderDropdownOpen(false);
+   615→                      setProviderSearchQuery('');
+   616→                      setDebouncedProviderSearchQuery('');
+   617→                    }}
+   618→                    tabIndex={focusedProviderIndex === index ? 0 : -1}
+   619→                  >
+   620→                    <div className="flex items-center gap-2">
+   621→                      {LOCAL_PROVIDERS.includes(providerOption.name) && (
+   622→                        <span
+   623→                          className={classNames(
+   624→                            'inline-block w-2 h-2 rounded-full flex-shrink-0',
+   625→                            localProviderStatus[providerOption.name] === 'connected'
+   626→                              ? 'bg-green-500'
+   627→                              : localProviderStatus[providerOption.name] === 'disconnected'
+   628→                                ? 'bg-red-400'
+   629→                                : 'bg-bolt-elements-textTertiary',
+   630→                          )}
+   631→                        />
+   632→                      )}
+   633→                      <span
+   634→                        dangerouslySetInnerHTML={{
+   635→                          __html: (providerOption as any).highlightedName || providerOption.name,
+   636→                        }}
+   637→                      />
+   638→                    </div>
+   639→                  </div>
+   640→                ))
+   641→              )}
+   642→            </div>
+   643→          </motion.div>
+   644→        )}
+   645→        </AnimatePresence>
+   646→      </div>
+   647→
+   648→      {/* Model Combobox */}
+   649→      <div className="relative flex w-full min-w-[70%]" onKeyDown={handleModelKeyDown} ref={modelDropdownRef}>
+   650→        <div
+   651→          className={classNames(
+   652→            'w-full p-2 rounded-lg border border-bolt-elements-borderColor',
+   653→            'bg-bolt-elements-prompt-background text-bolt-elements-textPrimary',
+   654→            'focus-within:outline-none focus-within:ring-2 focus-within:ring-bolt-elements-focus',
+   655→            'transition-all cursor-pointer',
+   656→            isModelDropdownOpen ? 'ring-2 ring-bolt-elements-focus' : undefined,
+   657→          )}
+   658→          onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
+   659→          onKeyDown={(e) => {
+   660→            if (e.key === 'Enter' || e.key === ' ') {
+   661→              e.preventDefault();
+   662→              setIsModelDropdownOpen(!isModelDropdownOpen);
+   663→            }
+   664→          }}
+   665→          role="combobox"
+   666→          aria-expanded={isModelDropdownOpen}
+   667→          aria-controls="model-listbox"
+   668→          aria-haspopup="listbox"
+   669→          tabIndex={0}
+   670→        >
+   671→          <div className="flex items-center justify-between">
+   672→            <div className="truncate">{modelList.find((m) => m.name === model)?.label || 'Select model'}</div>
+   673→            <div
+   674→              className={classNames(
+   675→                'i-ph:caret-down w-4 h-4 text-bolt-elements-textSecondary opacity-75',
+   676→                isModelDropdownOpen ? 'rotate-180' : undefined,
+   677→              )}
+   678→            />
+   679→          </div>
+   680→        </div>
+   681→
+   682→        <AnimatePresence>
+   683→        {isModelDropdownOpen && (
+   684→          <motion.div
+   685→            key="model-listbox"
+   686→            initial={{ opacity: 0, scale: 0.97, y: -4 }}
+   687→            animate={{ opacity: 1, scale: 1, y: 0 }}
+   688→            exit={{ opacity: 0, scale: 0.97, y: -4 }}
+   689→            transition={{ duration: 0.18, ease: 'easeOut' }}
+   690→            style={{ transformOrigin: 'top' }}
+   691→            className="absolute z-10 w-full mt-1 py-1 rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 shadow-lg"
+   692→            role="listbox"
+   693→            id="model-listbox"
+   694→          >
+   695→            <div className="px-2 pb-2 space-y-2">
+   696→              {/* Free Models Filter Toggle - Only show for OpenRouter */}
+   697→              {provider?.name === 'OpenRouter' && (
+   698→                <div className="flex items-center gap-2">
+   699→                  <button
+   700→                    type="button"
+   701→                    onClick={(e) => {
+   702→                      e.stopPropagation();
+   703→                      setShowFreeModelsOnly(!showFreeModelsOnly);
+   704→                    }}
+   705→                    className={classNames(
+   706→                      'flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium transition-all',
+   707→                      'hover:bg-bolt-elements-background-depth-3',
+   708→                      showFreeModelsOnly
+   709→                        ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30'
+   710→                        : 'bg-bolt-elements-background-depth-3 text-bolt-elements-textSecondary border border-bolt-elements-borderColor',
+   711→                    )}
+   712→                  >
+   713→                    <span className="i-ph:gift text-xs" />
+   714→                    Free models only
+   715→                  </button>
+   716→                  {showFreeModelsOnly && (
+   717→                    <span className="text-xs text-bolt-elements-textTertiary">
+   718→                      {filteredModels.length} free model{filteredModels.length !== 1 ? 's' : ''}
+   719→                    </span>
+   720→                  )}
+   721→                </div>
+   722→              )}
+   723→
+   724→              {/* Search Result Count */}
+   725→              {debouncedModelSearchQuery && filteredModels.length > 0 && (
+   726→                <div className="text-xs text-bolt-elements-textTertiary px-1">
+   727→                  {filteredModels.length} model{filteredModels.length !== 1 ? 's' : ''} found
+   728→                  {filteredModels.length > 5 && ' (showing best matches)'}
+   729→                </div>
+   730→              )}
+   731→
+   732→              {/* Search Input */}
+   733→              <div className="relative">
+   734→                <input
+   735→                  ref={modelSearchInputRef}
+   736→                  type="text"
+   737→                  value={modelSearchQuery}
+   738→                  onChange={(e) => setModelSearchQuery(e.target.value)}
+   739→                  placeholder="Search models... (⌘K to clear)"
+   740→                  className={classNames(
+   741→                    'w-full pl-8 pr-8 py-1.5 rounded-md text-sm',
+   742→                    'bg-bolt-elements-background-depth-2 border border-bolt-elements-borderColor',
+   743→                    'text-bolt-elements-textPrimary placeholder:text-bolt-elements-textTertiary',
+   744→                    'focus:outline-none focus:ring-2 focus:ring-bolt-elements-focus',
+   745→                    'transition-all',
+   746→                  )}
+   747→                  onClick={(e) => e.stopPropagation()}
+   748→                  role="searchbox"
+   749→                  aria-label="Search models"
+   750→                />
+   751→                <div className="absolute left-2.5 top-1/2 -translate-y-1/2">
+   752→                  <span className="i-ph:magnifying-glass text-bolt-elements-textTertiary" />
+   753→                </div>
+   754→                {modelSearchQuery && (
+   755→                  <button
+   756→                    type="button"
+   757→                    onClick={(e) => {
+   758→                      e.stopPropagation();
+   759→                      clearModelSearch();
+   760→                    }}
+   761→                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-bolt-elements-background-depth-3 transition-colors"
+   762→                    aria-label="Clear search"
+   763→                  >
+   764→                    <span className="i-ph:x text-bolt-elements-textTertiary text-xs" />
+   765→                  </button>
+   766→                )}
+   767→              </div>
+   768→            </div>
+   769→
+   770→            <div
+   771→              className={classNames(
+   772→                'max-h-60 overflow-y-auto',
+   773→                'sm:scrollbar-none',
+   774→                '[&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar]:h-2',
+   775→                '[&::-webkit-scrollbar-thumb]:bg-bolt-elements-borderColor',
+   776→                '[&::-webkit-scrollbar-thumb]:hover:bg-bolt-elements-borderColorHover',
+   777→                '[&::-webkit-scrollbar-thumb]:rounded-full',
+   778→                '[&::-webkit-scrollbar-track]:bg-bolt-elements-background-depth-2',
+   779→                '[&::-webkit-scrollbar-track]:rounded-full',
+   780→                'sm:[&::-webkit-scrollbar]:w-1.5 sm:[&::-webkit-scrollbar]:h-1.5',
+   781→                'sm:hover:[&::-webkit-scrollbar-thumb]:bg-bolt-elements-borderColor/50',
+   782→                'sm:hover:[&::-webkit-scrollbar-thumb:hover]:bg-bolt-elements-borderColor',
+   783→                'sm:[&::-webkit-scrollbar-track]:bg-transparent',
+   784→              )}
+   785→            >
+   786→              {modelLoading === 'all' || modelLoading === provider?.name ? (
+   787→                <div className="px-3 py-3 text-sm">
+   788→                  <div className="flex items-center gap-2 text-bolt-elements-textTertiary">
+   789→                    <span className="i-ph:spinner animate-spin" />
+   790→                    Loading models...
+   791→                  </div>
+   792→                </div>
+   793→              ) : filteredModels.length === 0 ? (
+   794→                <div className="px-3 py-3 text-sm">
+   795→                  <div className="text-bolt-elements-textTertiary mb-1">
+   796→                    {debouncedModelSearchQuery
+   797→                      ? `No models match "${debouncedModelSearchQuery}"${showFreeModelsOnly ? ' (free only)' : ''}`
+   798→                      : showFreeModelsOnly
+   799→                        ? 'No free models available'
+   800→                        : provider?.name && LOCAL_PROVIDERS.includes(provider.name)
+   801→                          ? `No models found — is ${provider.name} running?`
+   802→                          : 'No models available'}
+   803→                  </div>
+   804→                  {!debouncedModelSearchQuery && provider?.name && LOCAL_PROVIDERS.includes(provider.name) && (
+   805→                    <div className="text-xs text-bolt-elements-textTertiary mt-1">
+   806→                      Make sure {provider.name} is running and has at least one model loaded.
+   807→                      {provider.name === 'Ollama' && ' Try: ollama pull llama3.2'}
+   808→                      {provider.name === 'LMStudio' && ' Load a model in LM Studio first.'}
+   809→                    </div>
+   810→                  )}
+   811→                  {debouncedModelSearchQuery && (
+   812→                    <div className="text-xs text-bolt-elements-textTertiary">
+   813→                      Try searching for model names, context sizes (e.g., "128k", "1M"), or capabilities
+   814→                    </div>
+   815→                  )}
+   816→                  {showFreeModelsOnly && !debouncedModelSearchQuery && (
+   817→                    <div className="text-xs text-bolt-elements-textTertiary">
+   818→                      Try disabling the "Free models only" filter to see all available models
+   819→                    </div>
+   820→                  )}
+   821→                </div>
+   822→              ) : (
+   823→                filteredModels.map((modelOption, index) => (
+   824→                  <div
+   825→                    ref={(el) => (modelOptionsRef.current[index] = el)}
+   826→                    key={modelOption.name}
+   827→                    role="option"
+   828→                    aria-selected={model === modelOption.name}
+   829→                    className={classNames(
+   830→                      'px-3 py-2 text-sm cursor-pointer',
+   831→                      'hover:bg-bolt-elements-background-depth-3',
+   832→                      'text-bolt-elements-textPrimary',
+   833→                      'outline-none',
+   834→                      model === modelOption.name || focusedModelIndex === index
+   835→                        ? 'bg-bolt-elements-background-depth-2'
+   836→                        : undefined,
+   837→                      focusedModelIndex === index ? 'ring-1 ring-inset ring-bolt-elements-focus' : undefined,
+   838→                    )}
+   839→                    onClick={(e) => {
+   840→                      e.stopPropagation();
+   841→                      setModel?.(modelOption.name);
+   842→                      setIsModelDropdownOpen(false);
+   843→                      setModelSearchQuery('');
+   844→                      setDebouncedModelSearchQuery('');
+   845→                    }}
+   846→                    tabIndex={focusedModelIndex === index ? 0 : -1}
+   847→                  >
+   848→                    <div className="flex items-center justify-between">
+   849→                      <div className="flex-1 min-w-0">
+   850→                        <div className="truncate">
+   851→                          <span
+   852→                            dangerouslySetInnerHTML={{
+   853→                              __html: (modelOption as any).highlightedLabel || modelOption.label,
+   854→                            }}
+   855→                          />
+   856→                        </div>
+   857→                        <div className="flex items-center gap-2 mt-0.5">
+   858→                          <span className="text-xs text-bolt-elements-textTertiary">
+   859→                            {formatContextSize(modelOption.maxTokenAllowed)} tokens
+   860→                          </span>
+   861→                          {debouncedModelSearchQuery && (modelOption as any).searchScore > 70 && (
+   862→                            <span className="text-xs text-green-500 font-medium">
+   863→                              {(modelOption as any).searchScore.toFixed(0)}% match
+   864→                            </span>
+   865→                          )}
+   866→                        </div>
+   867→                      </div>
+   868→                      <div className="flex items-center gap-1 ml-2">
+   869→                        {isModelLikelyFree(modelOption, provider?.name) && (
+   870→                          <span className="i-ph:gift text-xs text-purple-400" title="Free model" />
+   871→                        )}
+   872→                        {model === modelOption.name && (
+   873→                          <span className="i-ph:check text-xs text-green-500" title="Selected" />
+   874→                        )}
+   875→                      </div>
+   876→                    </div>
+   877→                  </div>
+   878→                ))
+   879→              )}
+   880→            </div>
+   881→          </motion.div>
+   882→        )}
+   883→        </AnimatePresence>
+   884→      </div>
+   885→    </div>
+   886→  );
+   887→};
+   888→

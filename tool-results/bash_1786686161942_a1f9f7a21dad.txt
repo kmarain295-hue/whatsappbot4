@@ -1,0 +1,402 @@
+2587 /home/z/my-project/worklog.md
+---LAST 400 LINES---
+
+lib/runtime (reachable via useMessageParser + Artifact):
+- app/lib/runtime/enhanced-message-parser.ts
+- app/lib/runtime/message-parser.ts
+- app/lib/runtime/action-runner.ts
+
+lib/webcontainer (reachable via useChatHistory):
+- app/lib/webcontainer/index.ts
+- app/lib/webcontainer/auth.client.ts
+
+lib/modules/llm (reachable via utils/constants.ts → LLMManager.getInstance()):
+- app/lib/modules/llm/manager.ts
+- app/lib/modules/llm/base-provider.ts
+- app/lib/modules/llm/registry.ts
+- app/lib/modules/llm/types.ts
+- app/lib/modules/llm/providers/anthropic.ts
+- app/lib/modules/llm/providers/amazon-bedrock.ts
+- app/lib/modules/llm/providers/cerebras.ts
+- app/lib/modules/llm/providers/cohere.ts
+- app/lib/modules/llm/providers/deepseek.ts
+- app/lib/modules/llm/providers/fireworks.ts
+- app/lib/modules/llm/providers/github.ts
+- app/lib/modules/llm/providers/google.ts
+- app/lib/modules/llm/providers/groq.ts
+- app/lib/modules/llm/providers/huggingface.ts
+- app/lib/modules/llm/providers/hyperbolic.ts
+- app/lib/modules/llm/providers/lmstudio.ts
+- app/lib/modules/llm/providers/mistral.ts
+- app/lib/modules/llm/providers/moonshot.ts
+- app/lib/modules/llm/providers/ollama.ts
+- app/lib/modules/llm/providers/open-router.ts
+- app/lib/modules/llm/providers/openai.ts
+- app/lib/modules/llm/providers/openai-like.ts
+- app/lib/modules/llm/providers/perplexity.ts
+- app/lib/modules/llm/providers/sdk.ts
+- app/lib/modules/llm/providers/together.ts
+- app/lib/modules/llm/providers/xai.ts
+- app/lib/modules/llm/providers/z-ai.ts
+
+utils (reachable):
+- app/utils/classNames.ts
+- app/utils/constants.ts                       (forces LLMManager load)
+- app/utils/logger.ts
+- app/utils/stripIndent.ts
+- app/utils/easings.ts
+- app/utils/debounce.ts
+- app/utils/sampler.ts
+- app/utils/os.ts
+- app/utils/markdown.ts
+- app/utils/selectStarterTemplate.ts
+- app/utils/projectCommands.ts
+- app/utils/fileUtils.ts                       (used by ImportFolderButton)
+- app/utils/folderImport.ts                    (used by ImportFolderButton)
+- app/utils/stacktrace.ts                      (used by webcontainer/index.ts)
+- app/utils/debugLogger.ts                     (dynamic-imported by root.tsx)
+- app/utils/shell.ts                           (type BoltShell used by runtime/action-runner)
+- app/utils/path.ts                            (used by webcontainer + lib/stores/files.ts)
+- app/utils/buffer.ts                          (used by lib/stores/files.ts)
+- app/utils/unreachable.ts                     (used by runtime/* + lib/stores/files.ts)
+- app/utils/diff.ts                            (used by lib/stores/files.ts + ExportChatButton orphan — type-reachable)
+- app/utils/fileLocks.ts                       (used by lib/stores/files.ts)
+- app/utils/gitlabStats.ts                     (used by lib/stores/gitlabConnection.ts)
+
+types (reachable):
+- app/types/model.ts
+- app/types/actions.ts
+- app/types/workbench.ts                       (standalone ElementInfo type)
+- app/types/context.ts
+- app/types/design-scheme.ts
+- app/types/template.ts
+- app/types/artifact.ts
+- app/types/GitHub.ts
+- app/types/GitLab.ts
+- app/types/supabase.ts
+- app/types/terminal.ts                        (used by utils/shell.ts)
+- app/types/global.d.ts                        (TypeScript ambient declarations)
+
+styles (all @used by styles/index.scss which is loaded by root.tsx):
+- app/styles/index.scss
+- app/styles/variables.scss
+- app/styles/z-index.scss
+- app/styles/animations.scss
+- app/styles/components/terminal.scss
+- app/styles/components/resize-handle.scss
+- app/styles/components/code.scss
+- app/styles/components/editor.scss
+- app/styles/components/toast.scss
+- app/styles/components/scrollbar.scss
+- app/styles/diff-view.css
+
+═══════════════════════════════════════════════════════════════════════
+SECTION B: FILES TO REMOVE (not reachable — safe to delete)
+═══════════════════════════════════════════════════════════════════════
+
+app/components/editor/  (entire directory — 6 files, only referenced internally + by lib/stores/editor.ts orphan):
+- app/components/editor/codemirror/CodeMirrorEditor.tsx
+- app/components/editor/codemirror/BinaryContent.tsx
+- app/components/editor/codemirror/indent.ts
+- app/components/editor/codemirror/languages.ts
+- app/components/editor/codemirror/cm-theme.ts
+- app/components/editor/codemirror/EnvMasking.ts
+
+app/components/git/  (entire directory — only referenced by routes/git.tsx orphan):
+- app/components/git/GitUrlImport.client.tsx
+
+app/components/chat/  (orphan chat components — no reachable importer):
+- app/components/chat/VercelDeploymentLink.client.tsx       (imports stores/vercel — orphan)
+- app/components/chat/NetlifyDeploymentLink.client.tsx      (imports stores/netlify — orphan)
+- app/components/chat/DicussMode.tsx                        (only self-reference; never imported)
+- app/components/chat/chatExportAndImport/ExportChatButton.tsx  (fetches deleted /api/build-apk + /api/build-windows; only self-reference; never imported)
+- app/components/chat/Markdown.spec.ts                      (test file)
+
+app/components/ui/  (orphan UI primitives — only referenced by `ui/index.ts` re-export, which itself is only imported by orphan DicussMode.tsx):
+- app/components/ui/index.ts                                 (barrel file — only importer is DicussMode.tsx orphan)
+- app/components/ui/Tabs.tsx
+- app/components/ui/EmptyState.tsx
+- app/components/ui/GlowingEffect.tsx
+- app/components/ui/FileIcon.tsx
+- app/components/ui/Dropdown.tsx
+- app/components/ui/ScrollArea.tsx
+- app/components/ui/SearchResultItem.tsx
+- app/components/ui/RepositoryStats.tsx                      (only importer is ui/index.ts)
+- app/components/ui/Slider.tsx                               (only importer is ui/index.ts; imports utils/react.ts orphan)
+- app/components/ui/SearchInput.tsx
+- app/components/ui/StatusIndicator.tsx
+- app/components/ui/Card.tsx
+- app/components/ui/BranchSelector.tsx                       (fetches /api/github-branches + /api/gitlab-branches; only importer is ui/index.ts)
+- app/components/ui/Progress.tsx
+- app/components/ui/LoadingOverlay.tsx
+- app/components/ui/PanelHeader.tsx
+- app/components/ui/Badge.tsx
+- app/components/ui/GradientCard.tsx
+- app/components/ui/PanelHeaderButton.tsx
+- app/components/ui/Separator.tsx
+- app/components/ui/FilterChip.tsx
+- app/components/ui/TabsWithSlider.tsx
+- app/components/ui/CloseButton.tsx
+- app/components/ui/Breadcrumbs.tsx
+- app/components/ui/ThemeSwitch.tsx
+- app/components/ui/LoadingDots.tsx
+- app/components/ui/Collapsible.tsx
+- app/components/ui/use-toast.ts
+- app/components/ui/CodeBlock.tsx                            (separate from chat/CodeBlock.tsx — this one is orphan)
+
+app/lib/  (orphan lib files):
+- app/lib/crypto.ts                                          (no importers)
+- app/lib/fetch.ts                                           (no importers)
+- app/lib/sdk-tool-registry.ts                               (no importers)
+- app/lib/security.ts                                        (only imported by orphan API routes)
+- app/lib/utils/serviceErrorHandler.ts                      (no importers)
+- app/lib/api/cookies.ts                                     (only imported by orphan API routes)
+- app/lib/api/updates.ts                                     (no importers)
+- app/lib/services/localModelHealthMonitor.ts                (only imported by useLocalModelHealth.ts orphan)
+- app/lib/services/importExportService.ts                    (only imported by useDataOperations.ts orphan)
+- app/lib/stores/editor.ts                                   (no importers)
+- app/lib/stores/terminal.ts                                 (no importers — terminal UI was deleted in Task 3)
+- app/lib/stores/previews.ts                                 (no importers — preview UI was deleted in Task 3)
+- app/lib/stores/vercel.ts                                   (only imported by VercelDeploymentLink.client.tsx orphan)
+- app/lib/stores/netlify.ts                                  (only imported by NetlifyDeploymentLink.client.tsx orphan)
+- app/lib/stores/githubConnection.ts                         (no importers — useGitHubConnection imports stores/github.ts instead)
+- app/lib/stores/tabConfigurationStore.ts                    (no importers — tabConfigurationStore atom is defined inline in stores/settings.ts)
+- app/lib/persistence/chats.ts                               (only imported by services/importExportService.ts orphan)
+
+app/lib/common/  (entire directory — only referenced internally, no external importers):
+- app/lib/common/prompt-library.ts
+- app/lib/common/prompts/optimized.ts
+- app/lib/common/prompts/prompts.ts
+- app/lib/common/prompts/new-prompt.ts
+- app/lib/common/prompts/discuss-prompt.ts
+
+app/lib/runtime/  (test files only — production code is reachable):
+- app/lib/runtime/message-parser.spec.ts
+- app/lib/runtime/__snapshots__/message-parser.spec.ts.snap
+
+app/lib/hooks/  (orphan hooks — NOT re-exported from lib/hooks/index.ts):
+- app/lib/hooks/useDataOperations.ts                         (not re-exported; only fetches /api/export-api-keys)
+- app/lib/hooks/useGit.ts                                    (not re-exported; fetches /api/git-proxy)
+- app/lib/hooks/useIndexedDB.ts                              (not re-exported)
+- app/lib/hooks/useLocalModelHealth.ts                       (not re-exported; imports services/localModelHealthMonitor)
+- app/lib/hooks/useLocalProviders.ts                         (not re-exported)
+
+app/utils/  (orphan utilities):
+- app/utils/react.ts                                         (only imported by ui/Slider.tsx orphan)
+- app/utils/url.ts                                           (only imported by api.web-search.ts orphan)
+- app/utils/mobile.ts                                        (no importers)
+- app/utils/terminal.ts                                      (only imported by stores/terminal.ts orphan)
+- app/utils/getLanguageFromExtension.ts                      (no importers)
+- app/utils/formatSize.ts                                    (only imported by ui/RepositoryStats.tsx orphan)
+- app/utils/promises.ts                                      (no importers)
+- app/utils/githubStats.ts                                   (only imported by stores/githubConnection.ts orphan)
+- app/utils/diff.spec.ts                                     (test file)
+
+app/types/  (orphan type files):
+- app/types/theme.ts                                         (only imported by editor/codemirror/CodeMirrorEditor.tsx orphan)
+- app/types/netlify.ts                                       (only imported by orphan netlify API route + stores/netlify.ts orphan)
+- app/types/vercel.ts                                        (only imported by orphan vercel API route + stores/vercel.ts orphan)
+
+app/routes/  (orphan entry-point routes + APIs whose fetches are NOT in any reachable file):
+- app/routes/git.tsx                                         (entry-point route, linked from StarterTemplates href — link will 404 after deletion)
+- app/routes/webcontainer.connect.$id.tsx                    (entry-point route — no longer used)
+- app/routes/webcontainer.preview.$id.tsx                    (entry-point route — no longer used)
+- app/routes/api.supabase-user.ts                            (no fetcher in reachable code)
+- app/routes/api.vercel-deploy.ts                            (only fetched by VercelDeploymentLink.client.tsx orphan)
+- app/routes/api.vercel-user.ts                              (no fetcher in reachable code)
+- app/routes/api.netlify-deploy.ts                           (no fetcher in reachable code)
+- app/routes/api.netlify-user.ts                             (no fetcher in reachable code)
+- app/routes/api.github-branches.ts                          (only fetched by ui/BranchSelector.tsx orphan)
+- app/routes/api.gitlab-branches.ts                          (only fetched by ui/BranchSelector.tsx orphan)
+- app/routes/api.gitlab-projects.ts                          (no fetcher in reachable code)
+- app/routes/api.export-api-keys.ts                          (only fetched by useDataOperations.ts orphan)
+- app/routes/api.bug-report.ts                               (no fetcher — HeaderActionButtons was deleted in Task 4)
+- app/routes/api.git-info.ts                                 (no fetcher — debugLogger uses /api/system/git-info instead)
+- app/routes/api.system.diagnostics.ts                       (no fetcher in reachable code)
+- app/routes/api.system.disk-info.ts                         (no fetcher in reachable code)
+- app/routes/api.update.ts                                   (no fetcher — lib/api/updates.ts is itself orphan)
+- app/routes/api.git-proxy.$.ts                              (only fetched by useGit.ts orphan)
+
+app/routes/  (APIs that ARE fetched by reachable code, but the fetches are wrapped in try/catch — safe to delete; the fetch will fail silently):
+- app/routes/api.models.ts                                   (fetched by BaseChat.tsx:229 — wrapped with .catch())
+- app/routes/api.models.$provider.ts                         (fetched by BaseChat.tsx:254 — wrapped in try/catch)
+- app/routes/api.check-env-key.ts                            (fetched by APIKeyManager.tsx:66 — wrapped in try/catch)
+- app/routes/api.web-search.ts                               (fetched by WebSearch.client.tsx:79 — wrapped in try/catch)
+- app/routes/api.supabase.ts                                 (fetched by useSupabaseConnection.ts:70 + stores/supabase.ts:161 — both wrapped in try/catch)
+- app/routes/api.supabase.query.ts                           (fetched by SupabaseAlert.tsx:47 — wrapped in try/catch)
+- app/routes/api.supabase.variables.ts                       (fetched by stores/supabase.ts:193 — wrapped in try/catch)
+- app/routes/api.configured-providers.ts                     (fetched by stores/settings.ts:85 — wrapped in try/catch)
+- app/routes/api.github-user.ts                              (fetched by useGitHubConnection.ts:218 + stores/github.ts:31,76 — all wrapped in try/catch)
+- app/routes/api.github-stats.ts                             (fetched by useGitHubStats.ts:173 — wrapped in try/catch)
+- app/routes/api.github-template.ts                          (fetched by selectStarterTemplate.ts:102 — wrapped in try/catch)
+- app/routes/api.health.ts                                   (fetched by lib/api/connection.ts:22 — wrapped in try/catch; caveat: connection-status indicator will always show "disconnected" after deletion)
+- app/routes/api.system.git-info.ts                          (fetched by utils/debugLogger.ts:909 — wrapped in try/catch; returns 'unknown' on failure)
+
+═══════════════════════════════════════════════════════════════════════
+SECTION C: FETCH CALLS NEEDING STUBS
+═══════════════════════════════════════════════════════════════════════
+
+For each fetch to a `/api/...` route from a reachable file, the table below shows whether the fetch is wrapped in try/catch (safe — route can be deleted) or unprotected (route must be kept as a stub, OR the fetch must be wrapped).
+
+UNPROTECTED FETCHES (need stub route OR try/catch wrap):
+
+1. app/lib/hooks/usePromptEnhancer.ts:36
+   → /api/enhancer
+   → STATUS: ALREADY HANDLED — api.enhancer.ts is currently stubbed (per Task 1) to echo the message back as a text stream. No action needed unless the route is also deleted (then wrap fetch in try/catch AND check response.ok before reading the stream, otherwise HTML 404 body will be fed into the textarea).
+
+2. app/lib/stores/mcp.ts:87  (inside `checkServersAvailabilities`)
+   → /api/mcp-check  (GET)
+   → STATUS: NEEDS ACTION — fetch is NOT wrapped in try/catch at the call site. If the route is deleted, the function throws on `!response.ok`. The function is currently never called from reachable code (MCPTools.tsx was deleted in Task 4), so it won't fire at runtime — but the route file should still be KEPT AS STUB (return `{}` empty MCPServerTools) OR the function should be wrapped in try/catch (return empty `{}` on failure).
+
+3. app/lib/stores/mcp.ts:102  (inside `updateServerConfig`, called by `initialize()` and `updateSettings()`)
+   → /api/mcp-update-config  (POST)
+   → STATUS: NEEDS ACTION — same as above. NOT wrapped. Route should be KEPT AS STUB (return `{}` empty MCPServerTools) OR function wrapped in try/catch.
+
+4. app/components/chat/Chat.client.tsx:203
+   → useChat({ api: '/api/chat' })  (POST)
+   → STATUS: ALREADY HANDLED — api.chat.ts is currently stubbed (per Tasks 1–3) to return a single canned text delta via the Data-Stream-Protocol. The useChat hook from @ai-sdk/react posts the entire conversation to /api/chat; the stub returns the canned prototype reply and closes the stream. No action needed.
+
+PROTECTED FETCHES (wrapped in try/catch — routes can be safely deleted, fetches will fail silently):
+
+5. app/components/export-github/ExportGitHubButton.client.tsx:97
+   → /api/export-github  (POST)
+   → STATUS: KEEP ROUTE — this is the real Export-to-GitHub feature. Wrapped in try/catch (lines 96–138) with user-visible error toast.
+
+6. app/components/chat/BaseChat.tsx:229
+   → /api/models  (GET)
+   → STATUS: PROTECTED — uses `.catch()` Promise chain (lines 235–237). Route can be DELETED; model dropdown will be empty.
+
+7. app/components/chat/BaseChat.tsx:254
+   → /api/models/${providerName}  (GET)
+   → STATUS: PROTECTED — wrapped in try/catch (lines 253–259). Route can be DELETED.
+
+8. app/components/chat/APIKeyManager.tsx:66
+   → /api/check-env-key?provider=...  (GET)
+   → STATUS: PROTECTED — wrapped in try/catch (lines 65–77). Route can be DELETED; "Set via environment variable" badge will never show.
+
+9. app/components/chat/WebSearch.client.tsx:79
+   → /api/web-search  (POST)
+   → STATUS: PROTECTED — wrapped in try/catch (lines 78–99) with user-visible toast. Route can be DELETED; URL-fetch button will show "Failed to fetch URL" toast.
+
+10. app/components/chat/SupabaseAlert.tsx:47
+    → /api/supabase/query  (POST)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 46–73). Route can be DELETED.
+
+11. app/lib/hooks/useSupabaseConnection.ts:70
+    → /api/supabase  (POST)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 67–106). Route can be DELETED; Supabase connect button will toast "Failed to connect".
+
+12. app/lib/stores/supabase.ts:161
+    → /api/supabase  (POST)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 159–186). Route can be DELETED.
+
+13. app/lib/stores/supabase.ts:193
+    → /api/supabase/variables  (POST)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 192–232). Route can be DELETED.
+
+14. app/lib/stores/settings.ts:85
+    → /api/configured-providers  (GET)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 84–97), returns `[]` on failure. Route can be DELETED; auto-enable-configured-providers feature will silently no-op.
+
+15. app/lib/stores/github.ts:31
+    → /api/github-user  (GET)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 28–68). Route can be DELETED.
+
+16. app/lib/stores/github.ts:76
+    → /api/github-user  (POST)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 73–125). Route can be DELETED.
+
+17. app/lib/hooks/useGitHubConnection.ts:218
+    → /api/github-user  (GET)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 213–235). Route can be DELETED.
+
+18. app/lib/hooks/useGitHubStats.ts:173
+    → /api/github-stats  (GET)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 168–240). Route can be DELETED.
+
+19. app/utils/selectStarterTemplate.ts:102
+    → /api/github-template?repo=...  (GET)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 99–115). Route can be DELETED; starter-template import falls back to error toast (and selectStarterTemplate itself is already stubbed to always return 'blank' template, so this fetch never fires in practice).
+
+20. app/lib/api/connection.ts:22
+    → /api/health  (HEAD)
+    → STATUS: PROTECTED — wrapped in try/catch inside a for-loop (lines 31–47). Route can be DELETED; connection-status indicator will always show "disconnected" (caveat — minor UX regression).
+
+21. app/utils/debugLogger.ts:909
+    → /api/system/git-info  (GET)
+    → STATUS: PROTECTED — wrapped in try/catch (lines 907–934), returns 'unknown' on failure and falls back to client-side detection. Route can be DELETED.
+
+═══════════════════════════════════════════════════════════════════════
+KEY STRUCTURAL OBSERVATIONS
+═══════════════════════════════════════════════════════════════════════
+
+1. **lib/hooks/index.ts barrel re-export** — This file re-exports 13 hooks via `export *`. Even hooks that are never called (useGitHubConnection, useGitHubStats, useGitLabConnection, useGitLabAPI, useFeatures, useNotifications, useConnectionStatus, useViewport) are PARSED by the bundler because Chat.client.tsx / BaseChat.tsx / Menu.client.tsx / HistoryItem.tsx import other hooks from `~/lib/hooks`. → All 13 hooks + their dependency chains (lib/api/connection, lib/api/features, lib/api/notifications, lib/stores/github, lib/stores/gitlabConnection, lib/services/githubApiService, lib/services/gitlabApiService) MUST be kept. Alternative cleanup: remove the unused `export *` lines from index.ts, then delete those hook files + their dependencies.
+
+2. **utils/constants.ts → LLMManager.getInstance()** — Line 19: `const llmManager = LLMManager.getInstance(import.meta.env)` runs at module load to compute `PROVIDER_LIST` and `DEFAULT_PROVIDER`. `PROVIDER_LIST` is imported by ~30 reachable files. → LLMManager + base-provider + registry + ALL 23 provider files MUST be kept. Alternative cleanup: stub `LLMManager.getInstance()` to return a hard-coded provider list (then delete manager.ts + base-provider.ts + registry.ts + all 23 providers + their @ai-sdk/* dependencies).
+
+3. **lib/stores/files.ts is TYPE-ONLY reachable** — Three files do `import type { FileMap } from '~/lib/stores/files'` (useChatHistory.ts, persistence/types.ts, utils/diff.ts). Type imports are erased at runtime, so files.ts is NOT loaded. But TypeScript type-checking needs it. files.ts itself imports `utils/diff.ts` (computeFileModifications — value import), `utils/buffer.ts`, `utils/path.ts`, `utils/unreachable.ts`, `utils/fileLocks.ts`, `lib/persistence/lockedFiles.ts` (all value imports). → These files are kept for type-checking. Alternative cleanup: replace `import type { FileMap }` with an inline `type FileMap = Record<string, any>` in the 3 importers, then delete files.ts + lockedFiles.ts + fileLocks.ts + diff.ts (and remove the unused `extractRelativePath` import from the orphan ExportChatButton).
+
+4. **lib/stores/mcp.ts fetches are NOT try/catch wrapped** — `checkServersAvailabilities` (line 87 → /api/mcp-check) and `updateServerConfig` (line 102 → /api/mcp-update-config) throw on `!response.ok`. These functions are currently never called from reachable code (MCPTools.tsx was deleted in Task 4), so no fetch fires at runtime. But the routes MUST be kept as stubs (return empty `{}`) OR the functions must be wrapped in try/catch before the routes can be deleted.
+
+5. **usePromptEnhancer fetch is partially protected** — The fetch to /api/enhancer (line 36) is NOT wrapped at the call site. The reader loop has try/catch (lines 51–81), but if the route returns a 404 HTML page, `response.body?.getReader()` returns a reader that yields HTML, which gets `setInput()` into the textarea. → The route is currently STUBBED (per Task 1) so this works fine. If the route is deleted, the hook must be stubbed to no-op (or the fetch must check `response.ok` before reading).
+
+6. **routes/git.tsx is linked but not in the keep list** — StarterTemplates.tsx renders `<a href="/git?url=...">` for each framework icon. git.tsx is an entry-point route (loaded by Remix router when the user clicks the link). It's NOT in the user's "3 UIs to keep" list. → Delete git.tsx; the link will 404 when clicked. Minor UX regression — can be addressed later by removing the StarterTemplates section or changing the href.
+
+7. **All 28 `api.*.ts` route files are entry-point routes** — Remix router loads them as URL endpoints. None are imported via `import` statements (they're loaded by the router based on file path). Their reachability is determined by who FETCHES them. 13 of them are fetched by reachable code (4 of those are already stubs or need stubs; 9 have protected fetches and can be deleted). The remaining 15 are either not fetched by anyone reachable, or are only fetched by orphan components — all can be deleted.
+
+Stage Summary:
+- Total files in app/: ~210 (excluding styles, types, etc.)
+- FILES TO KEEP: ~140 (including all 23 LLM providers, all 13 re-exported hooks, all 5 lib/api modules, 3 lib/services, 3 lib/runtime, 2 lib/webcontainer, 12 ui primitives, 30 chat components, 7 sidebar/header/export components, 5 routes kept as stubs/real, plus stores/hooks/utils/types/styles)
+- FILES TO REMOVE: ~70 (6 editor/codemirror, 1 git, 5 chat orphans, 29 ui orphans, 5 lib/common, 5 lib/hooks orphans, 9 lib/ orphans, 9 utils orphans, 3 types orphans, 18 routes that are orphan or protected-fetch)
+- FETCH CALLS NEEDING STUBS: 4 total (2 already handled — api.chat + api.enhancer; 2 need action — api.mcp-check + api.mcp-update-config)
+- All other fetches (17) are wrapped in try/catch and their routes can be safely deleted.
+- The single biggest "force-keep" is `utils/constants.ts` line 19 (`LLMManager.getInstance()` at module load) — it keeps the entire lib/modules/llm/ tree alive.
+- The second biggest is `lib/hooks/index.ts` barrel — it keeps 13 hooks + their dependency chains alive.
+- The third is `lib/stores/files.ts` type-imports — keeps files.ts + lockedFiles.ts + diff.ts + buffer.ts + path.ts + unreachable.ts + fileLocks.ts alive (for type-checking only).
+
+No edits were made — this is a research/report only task.
+
+---
+Task ID: 7
+Agent: main (Z.ai Code)
+Task: Remove every file except main webapp UI, chat history panel UI, and Export to GitHub UI+functionality. Ensure prototype between these UIs works completely.
+
+Work Log:
+- Searched for "figma" in codebase — zero results (user means "github", consistent with conversation context)
+- Launched subagent (Task ID 6) to trace full dependency graph from 3 root UIs → produced comprehensive report: ~140 KEEP, ~70 REMOVE, 4 fetch calls needing stubs
+- Fixed Chat.client.tsx: removed useMCPStore import, hardcoded maxLLMSteps=5 (removed mcp store dependency)
+- Cleaned hooks barrel (lib/hooks/index.ts): removed 8 unused re-exports (useFeatures, useNotifications, useConnectionStatus, useGitHubConnection, useGitHubStats, useGitLabConnection, useGitLabAPI, useSupabaseConnection)
+- Deleted orphan directories: app/components/editor/ (6 files), app/components/git/ (1 file)
+- Deleted 5 orphan chat components: VercelDeploymentLink, NetlifyDeploymentLink, DicussMode, ExportChatButton, Markdown.spec
+- Deleted 29 orphan UI components: index.ts barrel, Tabs, EmptyState, GlowingEffect, FileIcon, Dropdown, ScrollArea, SearchResultItem, RepositoryStats, Slider, SearchInput, StatusIndicator, Card, BranchSelector, Progress, LoadingOverlay, PanelHeader, Badge, GradientCard, PanelHeaderButton, Separator, FilterChip, TabsWithSlider, CloseButton, Breadcrumbs, ThemeSwitch, LoadingDots, Collapsible, use-toast, CodeBlock
+- Deleted 17 orphan lib files: crypto.ts, fetch.ts, sdk-tool-registry.ts, security.ts, serviceErrorHandler.ts, api/cookies.ts, api/updates.ts, services/localModelHealthMonitor.ts, services/importExportService.ts, stores/editor.ts, stores/terminal.ts, stores/previews.ts, stores/vercel.ts, stores/netlify.ts, stores/githubConnection.ts, stores/tabConfigurationStore.ts, persistence/chats.ts, stores/mcp.ts
+- Deleted lib/common/ entire dir (5 files: prompt-library.ts, prompts/*)
+- Deleted 13 orphan hooks: useDataOperations, useGit, useIndexedDB, useLocalModelHealth, useLocalProviders, useFeatures, useNotifications, useConnectionStatus, useGitHubConnection, useGitHubStats, useGitLabConnection, useGitLabAPI, useSupabaseConnection
+- Deleted 9 orphan utils: react.ts, url.ts, mobile.ts, terminal.ts, getLanguageFromExtension.ts, formatSize.ts, promises.ts, githubStats.ts, diff.spec.ts
+- Deleted 3 orphan types: theme.ts, netlify.ts, vercel.ts
+- Deleted 31 orphan routes: git.tsx, webcontainer.connect/preview, all api.supabase-*, api.vercel-*, api.netlify-*, api.github-branches, api.gitlab-*, api.export-api-keys, api.bug-report, api.git-info, api.system.*, api.update, api.git-proxy, api.models*, api.check-env-key, api.web-search, api.configured-providers, api.github-user, api.github-stats, api.github-template, api.health, api.mcp-*
+- Deleted Supabase files: SupabaseConnection.tsx, SupabaseAlert.tsx, stores/supabase.ts
+- Deleted lib/api/ entire dir (connection.ts, features.ts, notifications.ts, debug.ts)
+- Deleted lib/services/ entire dir (githubApiService.ts, gitlabApiService.ts, mcpService.ts)
+- Deleted lib/stores/github.ts, lib/stores/gitlabConnection.ts, lib/hooks/useGitHubAPI.ts
+- Removed all Supabase references from Chat.client.tsx (import + 3 usage sites), BaseChat.tsx (import + type + prop + render), ChatBox.tsx (import + render)
+- Fixed debugLogger.ts: replaced deleted `import { isMobile } from './mobile'` with inline stub `const isMobile = () => false`
+- Restored enhanced-message-parser.ts from git (accidentally deleted, still imported by useMessageParser)
+- Deleted runtime test files: message-parser.spec.ts + __snapshots__/
+- Kept only 5 routes: _index.tsx, chat.$id.tsx, api.chat.ts (stub), api.enhancer.ts (stub), api.export-github.ts (REAL)
+- Cleaned Vite cache, restarted dev server — HTTP 200, no module resolution errors
+- Agent Browser end-to-end test (all PASS):
+  * Landing page: AlphaCode logo, "Where ideas begin" heading, model selectors, text bar, 6 example prompts, Import buttons — all rendered
+  * Send message: typed "hello test" + Enter → message sent, Discuss button appeared, chatStarted=true
+  * Sidebar: opened via mouse-edge → Help, Start new chat, Search chats, Maximize button (no Settings/Control Panel)
+  * Export to GitHub: dialog opened with Token/Repo Name/Description/Private switch/Cancel/Save fields — all functional
+  * Maximize: clicked → document.fullscreenElement === true (works)
+  * No page errors in browser console
+
+Stage Summary:
+- Removed ~80+ files from the webapp, keeping ONLY what's needed for 3 UIs: main webapp UI (landing + chat text bar + messages + example prompts + model selector), chat history sidebar (Menu + HistoryItem + search + Maximize), Export to GitHub (button + dialog + API route + helpers)
+- Final file count: app/ = 161 files (down from 299), components = 47 (down from 87+), routes = 5 (down from 38), lib = 60 (down from 109)
+- Only 5 routes remain: _index, chat.$id, api.chat (stub), api.enhancer (stub), api.export-github (real)
+- Deleted API routes return 404 — all fetches to them are wrapped in try/catch so they fail silently
+- All 3 UIs verified working: message sending, chat history sidebar, Export to GitHub dialog, Maximize button
+- Prototype flow: text bar → send message → canned reply → chat history saved → can open sidebar → can export to github — all functional

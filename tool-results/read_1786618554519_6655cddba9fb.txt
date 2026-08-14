@@ -1,0 +1,773 @@
+     1→     1→     1→import { useStore } from '@nanostores/react';
+     2→     2→     2→import type { Message } from 'ai';
+     3→     3→     3→import { useChat } from '@ai-sdk/react';
+     4→     4→     4→import { useAnimate } from 'framer-motion';
+     5→     5→     5→import { memo, useCallback, useEffect, useRef, useState } from 'react';
+     6→     6→     6→import { toast } from 'react-toastify';
+     7→     7→     7→import { useMessageParser, usePromptEnhancer, useShortcuts } from '~/lib/hooks';
+     8→     8→     8→import { chatSessionId, description, useChatHistory } from '~/lib/persistence';
+     9→     9→     9→import { chatStore } from '~/lib/stores/chat';
+    10→    10→    10→import { workbenchStore } from '~/lib/stores/workbench';
+    11→    11→    11→import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROMPT_COOKIE_KEY, PROVIDER_LIST } from '~/utils/constants';
+    12→    12→    12→import { cubicEasingFn } from '~/utils/easings';
+    13→    13→    13→import { createScopedLogger, renderLogger } from '~/utils/logger';
+    14→    14→    14→import { BaseChat } from './BaseChat';
+    15→    15→    15→import Cookies from 'js-cookie';
+    16→    16→    16→import { debounce } from '~/utils/debounce';
+    17→    17→    17→import { useSettings } from '~/lib/hooks/useSettings';
+    18→    18→    18→import type { ProviderInfo } from '~/types/model';
+    19→    19→    19→import { useSearchParams } from '@remix-run/react';
+    20→    20→    20→import { createSampler } from '~/utils/sampler';
+    21→    21→    21→import { getTemplates, selectStarterTemplate } from '~/utils/selectStarterTemplate';
+    22→    22→    22→import { logStore } from '~/lib/stores/logs';
+    23→    23→    23→import { streamingState } from '~/lib/stores/streaming';
+    24→    24→    24→import { filesToArtifacts } from '~/utils/fileUtils';
+    25→    25→    25→import { supabaseConnection } from '~/lib/stores/supabase';
+    26→    26→    26→import { defaultDesignScheme, type DesignScheme } from '~/types/design-scheme';
+    27→    27→    27→import type { ElementInfo } from '~/components/workbench/Inspector';
+    28→    28→    28→import type { TextUIPart, FileUIPart, Attachment } from '@ai-sdk/ui-utils';
+    29→    29→    29→import { useMCPStore } from '~/lib/stores/mcp';
+    30→    30→    30→import type { LlmErrorAlertType } from '~/types/actions';
+    31→    31→    31→import { shouldAutoOpenWorkbench } from '~/utils/codingIntent';
+    32→    32→    32→import { SYSTEM_PROMPT_STORAGE_KEY } from '~/components/@settings/tabs/system-prompt/SystemPromptTab';
+    33→    33→    33→
+    34→    34→    34→const logger = createScopedLogger('Chat');
+    35→    35→    35→
+    36→    36→    36→export function Chat() {
+    37→    37→    37→  renderLogger.trace('Chat');
+    38→    38→    38→
+    39→    39→    39→  const { ready, mixedId, initialMessages, storeMessageHistory, importChat, exportChat } = useChatHistory();
+    40→    40→    40→  const title = useStore(description);
+    41→    41→    41→  const session = useStore(chatSessionId);
+    42→    42→    42→  useEffect(() => {
+    43→    43→    43→    workbenchStore.setReloadedMessages(initialMessages.map((m) => m.id));
+    44→    44→    44→  }, [initialMessages]);
+    45→    45→    45→
+    46→    46→    46→  return (
+    47→    47→    47→    <>
+    48→    48→    48→      {ready && (
+    49→    49→    49→        <ChatImpl
+    50→    50→    50→          key={`${mixedId ?? 'new'}-${session}`}
+    51→    51→    51→          chatId={mixedId ?? 'new'}
+    52→    52→    52→          description={title}
+    53→    53→    53→          initialMessages={initialMessages}
+    54→    54→    54→          exportChat={exportChat}
+    55→    55→    55→          storeMessageHistory={storeMessageHistory}
+    56→    56→    56→          importChat={importChat}
+    57→    57→    57→        />
+    58→    58→    58→      )}
+    59→    59→    59→    </>
+    60→    60→    60→  );
+    61→    61→    61→}
+    62→    62→    62→
+    63→    63→    63→const processSampledMessages = createSampler(
+    64→    64→    64→  (options: {
+    65→    65→    65→    messages: Message[];
+    66→    66→    66→    initialMessages: Message[];
+    67→    67→    67→    isLoading: boolean;
+    68→    68→    68→    parseMessages: (messages: Message[], isLoading: boolean) => void;
+    69→    69→    69→    storeMessageHistory: (messages: Message[]) => Promise<void>;
+    70→    70→    70→  }) => {
+    71→    71→    71→    const { messages, initialMessages, isLoading, parseMessages, storeMessageHistory } = options;
+    72→    72→    72→    parseMessages(messages, isLoading);
+    73→    73→    73→
+    74→    74→    74→    if (messages.length > initialMessages.length) {
+    75→    75→    75→      storeMessageHistory(messages).catch((error) => toast.error(error.message));
+    76→    76→    76→    }
+    77→    77→    77→  },
+    78→    78→    78→  50,
+    79→    79→    79→);
+    80→    80→    80→
+    81→    81→    81→interface ChatProps {
+    82→    82→    82→  initialMessages: Message[];
+    83→    83→    83→  storeMessageHistory: (messages: Message[]) => Promise<void>;
+    84→    84→    84→  importChat: (description: string, messages: Message[]) => Promise<void>;
+    85→    85→    85→  exportChat: () => void;
+    86→    86→    86→  description?: string;
+    87→    87→    87→
+    88→    88→    88→  /**
+    89→    89→    89→   * Unique id for this chat session. Passed to `useChat` so each chat has its
+    90→    90→    90→   * own isolated message store — without it, `useChat` rehydrates the
+    91→    91→    91→   * default chat id's messages and a "new chat" shows the previous
+    92→    92→    92→   * conversation.
+    93→    93→    93→   */
+    94→    94→    94→  chatId: string;
+    95→    95→    95→}
+    96→    96→    96→
+    97→    97→    97→export const ChatImpl = memo(
+    98→    98→    98→  ({ description, initialMessages, storeMessageHistory, importChat, exportChat, chatId }: ChatProps) => {
+    99→    99→    99→    useShortcuts();
+   100→   100→   100→
+   101→   101→   101→    useEffect(() => {
+   102→   102→   102→      console.log('[ChatImpl] MOUNTED with chatId=', chatId, 'msgCount=', initialMessages.length);
+   103→   103→   103→      return () => console.log('[ChatImpl] UNMOUNTED chatId=', chatId);
+   104→   104→   104→    }, [chatId]);
+   105→   105→   105→
+   106→   106→   106→    const textareaRef = useRef<HTMLTextAreaElement>(null);
+   107→   107→   107→    const [chatStarted, setChatStarted] = useState(initialMessages.length > 0);
+   108→   108→   108→    const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
+   109→   109→   109→    const [imageDataList, setImageDataList] = useState<string[]>([]);
+   110→   110→   110→    const [searchParams, setSearchParams] = useSearchParams();
+   111→   111→   111→    const [fakeLoading, setFakeLoading] = useState(false);
+   112→   112→   112→    const files = useStore(workbenchStore.files);
+   113→   113→   113→    const [designScheme, setDesignScheme] = useState<DesignScheme>(defaultDesignScheme);
+   114→   114→   114→    const actionAlert = useStore(workbenchStore.alert);
+   115→   115→   115→    const deployAlert = useStore(workbenchStore.deployAlert);
+   116→   116→   116→    const supabaseConn = useStore(supabaseConnection);
+   117→   117→   117→    const selectedProject = supabaseConn.stats?.projects?.find(
+   118→   118→   118→      (project) => project.id === supabaseConn.selectedProjectId,
+   119→   119→   119→    );
+   120→   120→   120→    const supabaseAlert = useStore(workbenchStore.supabaseAlert);
+   121→   121→   121→    const { activeProviders, promptId, autoSelectTemplate, contextOptimizationEnabled } = useSettings();
+   122→   122→   122→    const [llmErrorAlert, setLlmErrorAlert] = useState<LlmErrorAlertType | undefined>(undefined);
+   123→   123→   123→    const [model, setModel] = useState(() => {
+   124→   124→   124→      const savedModel = Cookies.get('selectedModel');
+   125→   125→   125→      return savedModel || DEFAULT_MODEL;
+   126→   126→   126→    });
+   127→   127→   127→    const [provider, setProvider] = useState(() => {
+   128→   128→   128→      const savedProvider = Cookies.get('selectedProvider');
+   129→   129→   129→      return (PROVIDER_LIST.find((p) => p.name === savedProvider) || DEFAULT_PROVIDER) as ProviderInfo;
+   130→   130→   130→    });
+   131→   131→   131→    const { showChat } = useStore(chatStore);
+   132→   132→   132→    const [animationScope, animate] = useAnimate();
+   133→   133→   133→    const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
+   134→   134→   134→    const [chatMode, setChatMode] = useState<'discuss' | 'build'>('build');
+   135→   135→   135→    const [selectedElement, setSelectedElement] = useState<ElementInfo | null>(null);
+   136→   136→   136→    const mcpSettings = useMCPStore((state) => state.settings);
+   137→   137→   137→
+   138→   138→   138→    /*
+   139→   139→   139→     * Custom system prompt configured in the Control Panel → System Prompt tab.
+   140→   140→   140→     * Persisted in localStorage (see SystemPromptTab) and sent in the chat
+   141→   141→   141→     * request body so api.chat.ts → stream-text.ts can prepend it to the
+   142→   142→   142→     * model's system prompt. Kept in sync with localStorage so edits in the
+   143→   143→   143→     * Settings modal (even in another tab, via the storage event) take effect
+   144→   144→   144→     * on the next message without a page reload.
+   145→   145→   145→     */
+   146→   146→   146→    const [customSystemPrompt, setCustomSystemPrompt] = useState<string | undefined>(() => {
+   147→   147→   147→      if (typeof window === 'undefined') {
+   148→   148→   148→        return undefined;
+   149→   149→   149→      }
+   150→   150→   150→
+   151→   151→   151→      try {
+   152→   152→   152→        const v = localStorage.getItem(SYSTEM_PROMPT_STORAGE_KEY);
+   153→   153→   153→
+   154→   154→   154→        return v && v.trim().length > 0 ? v : undefined;
+   155→   155→   155→      } catch {
+   156→   156→   156→        return undefined;
+   157→   157→   157→      }
+   158→   158→   158→    });
+   159→   159→   159→
+   160→   160→   160→    useEffect(() => {
+   161→   161→   161→      if (typeof window === 'undefined') {
+   162→   162→   162→        return undefined;
+   163→   163→   163→      }
+   164→   164→   164→
+   165→   165→   165→      const sync = () => {
+   166→   166→   166→        try {
+   167→   167→   167→          const v = localStorage.getItem(SYSTEM_PROMPT_STORAGE_KEY);
+   168→   168→   168→
+   169→   169→   169→          setCustomSystemPrompt(v && v.trim().length > 0 ? v : undefined);
+   170→   170→   170→        } catch {
+   171→   171→   171→          // ignore
+   172→   172→   172→        }
+   173→   173→   173→      };
+   174→   174→   174→
+   175→   175→   175→      /*
+   176→   176→   176→       * `storage` covers cross-tab changes; the custom event covers same-tab
+   177→   177→   177→       * saves from the SystemPromptTab (the native storage event doesn't fire
+   178→   178→   178→       * in the same document that made the change).
+   179→   179→   179→       */
+   180→   180→   180→      window.addEventListener('storage', sync);
+   181→   181→   181→      window.addEventListener('alphacode-system-prompt-change', sync);
+   182→   182→   182→
+   183→   183→   183→      return () => {
+   184→   184→   184→        window.removeEventListener('storage', sync);
+   185→   185→   185→        window.removeEventListener('alphacode-system-prompt-change', sync);
+   186→   186→   186→      };
+   187→   187→   187→    }, []);
+   188→   188→   188→
+   189→   189→   189→    const {
+   190→   190→   190→      messages,
+   191→   191→   191→      isLoading,
+   192→   192→   192→      input,
+   193→   193→   193→      handleInputChange,
+   194→   194→   194→      setInput,
+   195→   195→   195→      stop,
+   196→   196→   196→      append,
+   197→   197→   197→      setMessages,
+   198→   198→   198→      reload,
+   199→   199→   199→      error,
+   200→   200→   200→      data: chatData,
+   201→   201→   201→      setData,
+   202→   202→   202→      addToolResult,
+   203→   203→   203→    } = useChat({
+   204→   204→   204→      api: '/api/chat',
+   205→   205→   205→      id: chatId,
+   206→   206→   206→      body: {
+   207→   207→   207→        apiKeys,
+   208→   208→   208→        files,
+   209→   209→   209→        promptId,
+   210→   210→   210→        contextOptimization: contextOptimizationEnabled,
+   211→   211→   211→        chatMode,
+   212→   212→   212→        designScheme,
+   213→   213→   213→        supabase: {
+   214→   214→   214→          isConnected: supabaseConn.isConnected,
+   215→   215→   215→          hasSelectedProject: !!selectedProject,
+   216→   216→   216→          credentials: {
+   217→   217→   217→            supabaseUrl: supabaseConn?.credentials?.supabaseUrl,
+   218→   218→   218→            anonKey: supabaseConn?.credentials?.anonKey,
+   219→   219→   219→          },
+   220→   220→   220→        },
+   221→   221→   221→        maxLLMSteps: mcpSettings.maxLLMSteps,
+   222→   222→   222→        customSystemPrompt,
+   223→   223→   223→      },
+   224→   224→   224→      sendExtraMessageFields: true,
+   225→   225→   225→      onError: (e) => {
+   226→   226→   226→        setFakeLoading(false);
+   227→   227→   227→        handleError(e, 'chat');
+   228→   228→   228→      },
+   229→   229→   229→      onFinish: (message, response) => {
+   230→   230→   230→        const usage = response.usage;
+   231→   231→   231→        setData(undefined);
+   232→   232→   232→
+   233→   233→   233→        if (usage) {
+   234→   234→   234→          console.log('Token usage:', usage);
+   235→   235→   235→          logStore.logProvider('Chat response completed', {
+   236→   236→   236→            component: 'Chat',
+   237→   237→   237→            action: 'response',
+   238→   238→   238→            model,
+   239→   239→   239→            provider: provider.name,
+   240→   240→   240→            usage,
+   241→   241→   241→            messageLength: message.content.length,
+   242→   242→   242→          });
+   243→   243→   243→        }
+   244→   244→   244→
+   245→   245→   245→        logger.debug('Finished streaming');
+   246→   246→   246→      },
+   247→   247→   247→      initialMessages,
+   248→   248→   248→      initialInput: Cookies.get(PROMPT_COOKIE_KEY) || '',
+   249→   249→   249→    });
+   250→   250→   250→    useEffect(() => {
+   251→   251→   251→      const prompt = searchParams.get('prompt');
+   252→   252→   252→
+   253→   253→   253→      // console.log(prompt, searchParams, model, provider);
+   254→   254→   254→
+   255→   255→   255→      if (prompt) {
+   256→   256→   256→        setSearchParams({});
+   257→   257→   257→        runAnimation();
+   258→   258→   258→        append({
+   259→   259→   259→          role: 'user',
+   260→   260→   260→          content: `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${prompt}`,
+   261→   261→   261→        });
+   262→   262→   262→      }
+   263→   263→   263→    }, [model, provider, searchParams]);
+   264→   264→   264→
+   265→   265→   265→    const { enhancingPrompt, promptEnhanced, enhancePrompt, resetEnhancer } = usePromptEnhancer();
+   266→   266→   266→    const { parsedMessages, parseMessages } = useMessageParser();
+   267→   267→   267→
+   268→   268→   268→    const TEXTAREA_MAX_HEIGHT = chatStarted ? 400 : 200;
+   269→   269→   269→
+   270→   270→   270→    useEffect(() => {
+   271→   271→   271→      chatStore.setKey('started', initialMessages.length > 0);
+   272→   272→   272→    }, []);
+   273→   273→   273→
+   274→   274→   274→    useEffect(() => {
+   275→   275→   275→      processSampledMessages({
+   276→   276→   276→        messages,
+   277→   277→   277→        initialMessages,
+   278→   278→   278→        isLoading,
+   279→   279→   279→        parseMessages,
+   280→   280→   280→        storeMessageHistory,
+   281→   281→   281→      });
+   282→   282→   282→    }, [messages, isLoading, parseMessages]);
+   283→   283→   283→
+   284→   284→   284→    const scrollTextArea = () => {
+   285→   285→   285→      const textarea = textareaRef.current;
+   286→   286→   286→
+   287→   287→   287→      if (textarea) {
+   288→   288→   288→        textarea.scrollTop = textarea.scrollHeight;
+   289→   289→   289→      }
+   290→   290→   290→    };
+   291→   291→   291→
+   292→   292→   292→    const abort = () => {
+   293→   293→   293→      stop();
+   294→   294→   294→      chatStore.setKey('aborted', true);
+   295→   295→   295→      workbenchStore.abortAllActions();
+   296→   296→   296→
+   297→   297→   297→      logStore.logProvider('Chat response aborted', {
+   298→   298→   298→        component: 'Chat',
+   299→   299→   299→        action: 'abort',
+   300→   300→   300→        model,
+   301→   301→   301→        provider: provider.name,
+   302→   302→   302→      });
+   303→   303→   303→    };
+   304→   304→   304→
+   305→   305→   305→    const handleError = useCallback(
+   306→   306→   306→      (error: any, context: 'chat' | 'template' | 'llmcall' = 'chat') => {
+   307→   307→   307→        logger.error(`${context} request failed`, error);
+   308→   308→   308→
+   309→   309→   309→        stop();
+   310→   310→   310→        setFakeLoading(false);
+   311→   311→   311→
+   312→   312→   312→        let errorInfo = {
+   313→   313→   313→          message: 'An unexpected error occurred',
+   314→   314→   314→          isRetryable: true,
+   315→   315→   315→          statusCode: 500,
+   316→   316→   316→          provider: provider.name,
+   317→   317→   317→          type: 'unknown' as const,
+   318→   318→   318→          retryDelay: 0,
+   319→   319→   319→        };
+   320→   320→   320→
+   321→   321→   321→        if (error.message) {
+   322→   322→   322→          try {
+   323→   323→   323→            const parsed = JSON.parse(error.message);
+   324→   324→   324→
+   325→   325→   325→            if (parsed.error || parsed.message) {
+   326→   326→   326→              errorInfo = { ...errorInfo, ...parsed };
+   327→   327→   327→            } else {
+   328→   328→   328→              errorInfo.message = error.message;
+   329→   329→   329→            }
+   330→   330→   330→          } catch {
+   331→   331→   331→            errorInfo.message = error.message;
+   332→   332→   332→          }
+   333→   333→   333→        }
+   334→   334→   334→
+   335→   335→   335→        let errorType: LlmErrorAlertType['errorType'] = 'unknown';
+   336→   336→   336→        let title = 'Request Failed';
+   337→   337→   337→
+   338→   338→   338→        if (errorInfo.statusCode === 401 || errorInfo.message.toLowerCase().includes('api key')) {
+   339→   339→   339→          errorType = 'authentication';
+   340→   340→   340→          title = 'Authentication Error';
+   341→   341→   341→        } else if (errorInfo.statusCode === 429 || errorInfo.message.toLowerCase().includes('rate limit')) {
+   342→   342→   342→          errorType = 'rate_limit';
+   343→   343→   343→          title = 'Rate Limit Exceeded';
+   344→   344→   344→        } else if (errorInfo.message.toLowerCase().includes('quota')) {
+   345→   345→   345→          errorType = 'quota';
+   346→   346→   346→          title = 'Quota Exceeded';
+   347→   347→   347→        } else if (errorInfo.statusCode >= 500) {
+   348→   348→   348→          errorType = 'network';
+   349→   349→   349→          title = 'Server Error';
+   350→   350→   350→        }
+   351→   351→   351→
+   352→   352→   352→        logStore.logError(`${context} request failed`, error, {
+   353→   353→   353→          component: 'Chat',
+   354→   354→   354→          action: 'request',
+   355→   355→   355→          error: errorInfo.message,
+   356→   356→   356→          context,
+   357→   357→   357→          retryable: errorInfo.isRetryable,
+   358→   358→   358→          errorType,
+   359→   359→   359→          provider: provider.name,
+   360→   360→   360→        });
+   361→   361→   361→
+   362→   362→   362→        // Create API error alert
+   363→   363→   363→        setLlmErrorAlert({
+   364→   364→   364→          type: 'error',
+   365→   365→   365→          title,
+   366→   366→   366→          description: errorInfo.message,
+   367→   367→   367→          provider: provider.name,
+   368→   368→   368→          errorType,
+   369→   369→   369→        });
+   370→   370→   370→        setData([]);
+   371→   371→   371→      },
+   372→   372→   372→      [provider.name, stop],
+   373→   373→   373→    );
+   374→   374→   374→
+   375→   375→   375→    const clearApiErrorAlert = useCallback(() => {
+   376→   376→   376→      setLlmErrorAlert(undefined);
+   377→   377→   377→    }, []);
+   378→   378→   378→
+   379→   379→   379→    useEffect(() => {
+   380→   380→   380→      const textarea = textareaRef.current;
+   381→   381→   381→
+   382→   382→   382→      if (textarea) {
+   383→   383→   383→        textarea.style.height = 'auto';
+   384→   384→   384→
+   385→   385→   385→        const scrollHeight = textarea.scrollHeight;
+   386→   386→   386→
+   387→   387→   387→        textarea.style.height = `${Math.min(scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
+   388→   388→   388→        textarea.style.overflowY = scrollHeight > TEXTAREA_MAX_HEIGHT ? 'auto' : 'hidden';
+   389→   389→   389→      }
+   390→   390→   390→    }, [input, textareaRef]);
+   391→   391→   391→
+   392→   392→   392→    const runAnimation = async () => {
+   393→   393→   393→      if (chatStarted) {
+   394→   394→   394→        return;
+   395→   395→   395→      }
+   396→   396→   396→
+   397→   397→   397→      await Promise.all([
+   398→   398→   398→        animate('#examples', { opacity: 0, display: 'none' }, { duration: 0.1 }),
+   399→   399→   399→        animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn }),
+   400→   400→   400→      ]);
+   401→   401→   401→
+   402→   402→   402→      chatStore.setKey('started', true);
+   403→   403→   403→
+   404→   404→   404→      setChatStarted(true);
+   405→   405→   405→    };
+   406→   406→   406→
+   407→   407→   407→    // Helper function to create message parts array from text and images
+   408→   408→   408→    const createMessageParts = (text: string, images: string[] = []): Array<TextUIPart | FileUIPart> => {
+   409→   409→   409→      // Create an array of properly typed message parts
+   410→   410→   410→      const parts: Array<TextUIPart | FileUIPart> = [
+   411→   411→   411→        {
+   412→   412→   412→          type: 'text',
+   413→   413→   413→          text,
+   414→   414→   414→        },
+   415→   415→   415→      ];
+   416→   416→   416→
+   417→   417→   417→      // Add image parts if any
+   418→   418→   418→      images.forEach((imageData) => {
+   419→   419→   419→        // Extract correct MIME type from the data URL
+   420→   420→   420→        const mimeType = imageData.split(';')[0].split(':')[1] || 'image/jpeg';
+   421→   421→   421→
+   422→   422→   422→        // Create file part according to AI SDK format
+   423→   423→   423→        parts.push({
+   424→   424→   424→          type: 'file',
+   425→   425→   425→          mimeType,
+   426→   426→   426→          data: imageData.replace(/^data:image\/[^;]+;base64,/, ''),
+   427→   427→   427→        });
+   428→   428→   428→      });
+   429→   429→   429→
+   430→   430→   430→      return parts;
+   431→   431→   431→    };
+   432→   432→   432→
+   433→   433→   433→    // Helper function to convert File[] to Attachment[] for AI SDK
+   434→   434→   434→    const filesToAttachments = async (files: File[]): Promise<Attachment[] | undefined> => {
+   435→   435→   435→      if (files.length === 0) {
+   436→   436→   436→        return undefined;
+   437→   437→   437→      }
+   438→   438→   438→
+   439→   439→   439→      const attachments = await Promise.all(
+   440→   440→   440→        files.map(
+   441→   441→   441→          (file) =>
+   442→   442→   442→            new Promise<Attachment>((resolve) => {
+   443→   443→   443→              const reader = new FileReader();
+   444→   444→   444→
+   445→   445→   445→              reader.onloadend = () => {
+   446→   446→   446→                resolve({
+   447→   447→   447→                  name: file.name,
+   448→   448→   448→                  contentType: file.type,
+   449→   449→   449→                  url: reader.result as string,
+   450→   450→   450→                });
+   451→   451→   451→              };
+   452→   452→   452→              reader.readAsDataURL(file);
+   453→   453→   453→            }),
+   454→   454→   454→        ),
+   455→   455→   455→      );
+   456→   456→   456→
+   457→   457→   457→      return attachments;
+   458→   458→   458→    };
+   459→   459→   459→
+   460→   460→   460→    const sendMessage = async (_event: React.UIEvent, messageInput?: string) => {
+   461→   461→   461→      const messageContent = messageInput || input;
+   462→   462→   462→
+   463→   463→   463→      if (!messageContent?.trim()) {
+   464→   464→   464→        return;
+   465→   465→   465→      }
+   466→   466→   466→
+   467→   467→   467→      if (isLoading) {
+   468→   468→   468→        abort();
+   469→   469→   469→        return;
+   470→   470→   470→      }
+   471→   471→   471→
+   472→   472→   472→      let finalMessageContent = messageContent;
+   473→   473→   473→
+   474→   474→   474→      if (selectedElement) {
+   475→   475→   475→        console.log('Selected Element:', selectedElement);
+   476→   476→   476→
+   477→   477→   477→        const elementInfo = `<div class=\"__boltSelectedElement__\" data-element='${JSON.stringify(selectedElement)}'>${JSON.stringify(`${selectedElement.displayText}`)}</div>`;
+   478→   478→   478→        finalMessageContent = messageContent + elementInfo;
+   479→   479→   479→      }
+   480→   480→   480→
+   481→   481→   481→      runAnimation();
+   482→   482→   482→
+   483→   483→   483→      /*
+   484→   484→   484→       * Proactive Workbench: if the user's prompt looks like a request to
+   485→   485→   485→       * build / write code (website, app, dashboard, button, component,
+   486→   486→   486→       * function, framework, file extension, ...), open the coding
+   487→   487→   487→       * environment immediately so the user sees the editor + file tree +
+   488→   488→   488→       * terminal right away — instead of waiting for the model to stream
+   489→   489→   489→       * the first <boltArtifact>. The Workbench component only renders
+   490→   490→   490→       * once `chatStarted` is true, so this is safe to call before the
+   491→   491→   491→       * first message is added; the panel will animate open as soon as
+   492→   492→   492→       * `chatStarted` flips. If the workbench is already open (e.g. a
+   493→   493→   493→       * follow-up message in an existing coding chat), this is a no-op.
+   494→   494→   494→       */
+   495→   495→   495→      if (shouldAutoOpenWorkbench(finalMessageContent) && !workbenchStore.showWorkbench.get()) {
+   496→   496→   496→        workbenchStore.showWorkbench.set(true);
+   497→   497→   497→      }
+   498→   498→   498→
+   499→   499→   499→      if (!chatStarted) {
+   500→   500→   500→        setFakeLoading(true);
+   501→   501→   501→
+   502→   502→   502→        if (autoSelectTemplate) {
+   503→   503→   503→          const { template, title } = await selectStarterTemplate({
+   504→   504→   504→            message: finalMessageContent,
+   505→   505→   505→            model,
+   506→   506→   506→            provider,
+   507→   507→   507→          });
+   508→   508→   508→
+   509→   509→   509→          if (template !== 'blank') {
+   510→   510→   510→            const temResp = await getTemplates(template, title).catch((e) => {
+   511→   511→   511→              if (e.message.includes('rate limit')) {
+   512→   512→   512→                toast.warning('Rate limit exceeded. Skipping starter template\n Continuing with blank template');
+   513→   513→   513→              } else {
+   514→   514→   514→                toast.warning('Failed to import starter template\n Continuing with blank template');
+   515→   515→   515→              }
+   516→   516→   516→
+   517→   517→   517→              return null;
+   518→   518→   518→            });
+   519→   519→   519→
+   520→   520→   520→            if (temResp) {
+   521→   521→   521→              const { assistantMessage, userMessage } = temResp;
+   522→   522→   522→              const userMessageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+   523→   523→   523→
+   524→   524→   524→              setMessages([
+   525→   525→   525→                {
+   526→   526→   526→                  id: `1-${new Date().getTime()}`,
+   527→   527→   527→                  role: 'user',
+   528→   528→   528→                  content: userMessageText,
+   529→   529→   529→                  parts: createMessageParts(userMessageText, imageDataList),
+   530→   530→   530→                },
+   531→   531→   531→                {
+   532→   532→   532→                  id: `2-${new Date().getTime()}`,
+   533→   533→   533→                  role: 'assistant',
+   534→   534→   534→                  content: assistantMessage,
+   535→   535→   535→                },
+   536→   536→   536→                {
+   537→   537→   537→                  id: `3-${new Date().getTime()}`,
+   538→   538→   538→                  role: 'user',
+   539→   539→   539→                  content: `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userMessage}`,
+   540→   540→   540→                  annotations: ['hidden'],
+   541→   541→   541→                },
+   542→   542→   542→              ]);
+   543→   543→   543→
+   544→   544→   544→              const reloadOptions =
+   545→   545→   545→                uploadedFiles.length > 0
+   546→   546→   546→                  ? { experimental_attachments: await filesToAttachments(uploadedFiles) }
+   547→   547→   547→                  : undefined;
+   548→   548→   548→
+   549→   549→   549→              reload(reloadOptions);
+   550→   550→   550→              setInput('');
+   551→   551→   551→              Cookies.remove(PROMPT_COOKIE_KEY);
+   552→   552→   552→
+   553→   553→   553→              setUploadedFiles([]);
+   554→   554→   554→              setImageDataList([]);
+   555→   555→   555→
+   556→   556→   556→              resetEnhancer();
+   557→   557→   557→
+   558→   558→   558→              textareaRef.current?.blur();
+   559→   559→   559→              setFakeLoading(false);
+   560→   560→   560→
+   561→   561→   561→              return;
+   562→   562→   562→            }
+   563→   563→   563→          }
+   564→   564→   564→        }
+   565→   565→   565→
+   566→   566→   566→        // If autoSelectTemplate is disabled or template selection failed, proceed with normal message
+   567→   567→   567→        const userMessageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+   568→   568→   568→        const attachments = uploadedFiles.length > 0 ? await filesToAttachments(uploadedFiles) : undefined;
+   569→   569→   569→
+   570→   570→   570→        setMessages([
+   571→   571→   571→          {
+   572→   572→   572→            id: `${new Date().getTime()}`,
+   573→   573→   573→            role: 'user',
+   574→   574→   574→            content: userMessageText,
+   575→   575→   575→            parts: createMessageParts(userMessageText, imageDataList),
+   576→   576→   576→            experimental_attachments: attachments,
+   577→   577→   577→          },
+   578→   578→   578→        ]);
+   579→   579→   579→        reload(attachments ? { experimental_attachments: attachments } : undefined);
+   580→   580→   580→        setFakeLoading(false);
+   581→   581→   581→        setInput('');
+   582→   582→   582→        Cookies.remove(PROMPT_COOKIE_KEY);
+   583→   583→   583→
+   584→   584→   584→        setUploadedFiles([]);
+   585→   585→   585→        setImageDataList([]);
+   586→   586→   586→
+   587→   587→   587→        resetEnhancer();
+   588→   588→   588→
+   589→   589→   589→        textareaRef.current?.blur();
+   590→   590→   590→
+   591→   591→   591→        return;
+   592→   592→   592→      }
+   593→   593→   593→
+   594→   594→   594→      if (error != null) {
+   595→   595→   595→        setMessages(messages.slice(0, -1));
+   596→   596→   596→      }
+   597→   597→   597→
+   598→   598→   598→      const modifiedFiles = workbenchStore.getModifiedFiles();
+   599→   599→   599→
+   600→   600→   600→      chatStore.setKey('aborted', false);
+   601→   601→   601→
+   602→   602→   602→      if (modifiedFiles !== undefined) {
+   603→   603→   603→        const userUpdateArtifact = filesToArtifacts(modifiedFiles, `${Date.now()}`);
+   604→   604→   604→        const messageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userUpdateArtifact}${finalMessageContent}`;
+   605→   605→   605→
+   606→   606→   606→        const attachmentOptions =
+   607→   607→   607→          uploadedFiles.length > 0 ? { experimental_attachments: await filesToAttachments(uploadedFiles) } : undefined;
+   608→   608→   608→
+   609→   609→   609→        append(
+   610→   610→   610→          {
+   611→   611→   611→            role: 'user',
+   612→   612→   612→            content: messageText,
+   613→   613→   613→            parts: createMessageParts(messageText, imageDataList),
+   614→   614→   614→          },
+   615→   615→   615→          attachmentOptions,
+   616→   616→   616→        );
+   617→   617→   617→
+   618→   618→   618→        workbenchStore.resetAllFileModifications();
+   619→   619→   619→      } else {
+   620→   620→   620→        const messageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+   621→   621→   621→
+   622→   622→   622→        const attachmentOptions =
+   623→   623→   623→          uploadedFiles.length > 0 ? { experimental_attachments: await filesToAttachments(uploadedFiles) } : undefined;
+   624→   624→   624→
+   625→   625→   625→        append(
+   626→   626→   626→          {
+   627→   627→   627→            role: 'user',
+   628→   628→   628→            content: messageText,
+   629→   629→   629→            parts: createMessageParts(messageText, imageDataList),
+   630→   630→   630→          },
+   631→   631→   631→          attachmentOptions,
+   632→   632→   632→        );
+   633→   633→   633→      }
+   634→   634→   634→
+   635→   635→   635→      setInput('');
+   636→   636→   636→      Cookies.remove(PROMPT_COOKIE_KEY);
+   637→   637→   637→
+   638→   638→   638→      setUploadedFiles([]);
+   639→   639→   639→      setImageDataList([]);
+   640→   640→   640→
+   641→   641→   641→      resetEnhancer();
+   642→   642→   642→
+   643→   643→   643→      textareaRef.current?.blur();
+   644→   644→   644→    };
+   645→   645→   645→
+   646→   646→   646→    /**
+   647→   647→   647→     * Handles the change event for the textarea and updates the input state.
+   648→   648→   648→     * @param event - The change event from the textarea.
+   649→   649→   649→     */
+   650→   650→   650→    const onTextareaChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+   651→   651→   651→      handleInputChange(event);
+   652→   652→   652→    };
+   653→   653→   653→
+   654→   654→   654→    /**
+   655→   655→   655→     * Debounced function to cache the prompt in cookies.
+   656→   656→   656→     * Caches the trimmed value of the textarea input after a delay to optimize performance.
+   657→   657→   657→     */
+   658→   658→   658→    const debouncedCachePrompt = useCallback(
+   659→   659→   659→      debounce((event: React.ChangeEvent<HTMLTextAreaElement>) => {
+   660→   660→   660→        const trimmedValue = event.target.value.trim();
+   661→   661→   661→        Cookies.set(PROMPT_COOKIE_KEY, trimmedValue, { expires: 30 });
+   662→   662→   662→      }, 1000),
+   663→   663→   663→      [],
+   664→   664→   664→    );
+   665→   665→   665→
+   666→   666→   666→    useEffect(() => {
+   667→   667→   667→      const storedApiKeys = Cookies.get('apiKeys');
+   668→   668→   668→
+   669→   669→   669→      if (storedApiKeys) {
+   670→   670→   670→        setApiKeys(JSON.parse(storedApiKeys));
+   671→   671→   671→      }
+   672→   672→   672→    }, []);
+   673→   673→   673→
+   674→   674→   674→    const handleModelChange = (newModel: string) => {
+   675→   675→   675→      setModel(newModel);
+   676→   676→   676→      Cookies.set('selectedModel', newModel, { expires: 30 });
+   677→   677→   677→    };
+   678→   678→   678→
+   679→   679→   679→    const handleProviderChange = (newProvider: ProviderInfo) => {
+   680→   680→   680→      setProvider(newProvider);
+   681→   681→   681→      Cookies.set('selectedProvider', newProvider.name, { expires: 30 });
+   682→   682→   682→    };
+   683→   683→   683→
+   684→   684→   684→    const handleWebSearchResult = useCallback(
+   685→   685→   685→      (result: string) => {
+   686→   686→   686→        const currentInput = input || '';
+   687→   687→   687→        const newInput = currentInput.length > 0 ? `${result}\n\n${currentInput}` : result;
+   688→   688→   688→
+   689→   689→   689→        // Update the input via the same mechanism as handleInputChange
+   690→   690→   690→        const syntheticEvent = {
+   691→   691→   691→          target: { value: newInput },
+   692→   692→   692→        } as React.ChangeEvent<HTMLTextAreaElement>;
+   693→   693→   693→        handleInputChange(syntheticEvent);
+   694→   694→   694→      },
+   695→   695→   695→      [input, handleInputChange],
+   696→   696→   696→    );
+   697→   697→   697→
+   698→   698→   698→    return (
+   699→   699→   699→      <BaseChat
+   700→   700→   700→        ref={animationScope}
+   701→   701→   701→        textareaRef={textareaRef}
+   702→   702→   702→        input={input}
+   703→   703→   703→        showChat={showChat}
+   704→   704→   704→        chatStarted={chatStarted}
+   705→   705→   705→        isStreaming={isLoading || fakeLoading}
+   706→   706→   706→        onStreamingChange={(streaming) => {
+   707→   707→   707→          streamingState.set(streaming);
+   708→   708→   708→        }}
+   709→   709→   709→        enhancingPrompt={enhancingPrompt}
+   710→   710→   710→        promptEnhanced={promptEnhanced}
+   711→   711→   711→        sendMessage={sendMessage}
+   712→   712→   712→        model={model}
+   713→   713→   713→        setModel={handleModelChange}
+   714→   714→   714→        provider={provider}
+   715→   715→   715→        setProvider={handleProviderChange}
+   716→   716→   716→        providerList={activeProviders}
+   717→   717→   717→        handleInputChange={(e) => {
+   718→   718→   718→          onTextareaChange(e);
+   719→   719→   719→          debouncedCachePrompt(e);
+   720→   720→   720→        }}
+   721→   721→   721→        handleStop={abort}
+   722→   722→   722→        description={description}
+   723→   723→   723→        importChat={importChat}
+   724→   724→   724→        exportChat={exportChat}
+   725→   725→   725→        messages={messages.map((message, i) => {
+   726→   726→   726→          if (message.role === 'user') {
+   727→   727→   727→            return message;
+   728→   728→   728→          }
+   729→   729→   729→
+   730→   730→   730→          return {
+   731→   731→   731→            ...message,
+   732→   732→   732→            content: parsedMessages[i] || '',
+   733→   733→   733→          };
+   734→   734→   734→        })}
+   735→   735→   735→        enhancePrompt={() => {
+   736→   736→   736→          enhancePrompt(
+   737→   737→   737→            input,
+   738→   738→   738→            (input) => {
+   739→   739→   739→              setInput(input);
+   740→   740→   740→              scrollTextArea();
+   741→   741→   741→            },
+   742→   742→   742→            model,
+   743→   743→   743→            provider,
+   744→   744→   744→            apiKeys,
+   745→   745→   745→          );
+   746→   746→   746→        }}
+   747→   747→   747→        uploadedFiles={uploadedFiles}
+   748→   748→   748→        setUploadedFiles={setUploadedFiles}
+   749→   749→   749→        imageDataList={imageDataList}
+   750→   750→   750→        setImageDataList={setImageDataList}
+   751→   751→   751→        actionAlert={actionAlert}
+   752→   752→   752→        clearAlert={() => workbenchStore.clearAlert()}
+   753→   753→   753→        supabaseAlert={supabaseAlert}
+   754→   754→   754→        clearSupabaseAlert={() => workbenchStore.clearSupabaseAlert()}
+   755→   755→   755→        deployAlert={deployAlert}
+   756→   756→   756→        clearDeployAlert={() => workbenchStore.clearDeployAlert()}
+   757→   757→   757→        llmErrorAlert={llmErrorAlert}
+   758→   758→   758→        clearLlmErrorAlert={clearApiErrorAlert}
+   759→   759→   759→        data={chatData}
+   760→   760→   760→        chatMode={chatMode}
+   761→   761→   761→        setChatMode={setChatMode}
+   762→   762→   762→        append={append}
+   763→   763→   763→        designScheme={designScheme}
+   764→   764→   764→        setDesignScheme={setDesignScheme}
+   765→   765→   765→        selectedElement={selectedElement}
+   766→   766→   766→        setSelectedElement={setSelectedElement}
+   767→   767→   767→        addToolResult={addToolResult}
+   768→   768→   768→        onWebSearchResult={handleWebSearchResult}
+   769→   769→   769→      />
+   770→   770→   770→    );
+   771→   771→   771→  },
+   772→   772→   772→);
+   773→   773→   773→

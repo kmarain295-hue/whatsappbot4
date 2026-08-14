@@ -1,0 +1,915 @@
+=== api.bug-report.ts ===
+import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
+import { Octokit } from '@octokit/rest';
+import { z } from 'zod';
+
+// Rate limiting store (in production, use Redis or similar)
+const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
+
+// Input validation schema
+const bugReportSchema = z.object({
+  title: z.string().min(1, 'Title is required').max(100, 'Title must be 100 characters or less'),
+  description: z
+    .string()
+    .min(10, 'Description must be at least 10 characters')
+    .max(2000, 'Description must be 2000 characters or less'),
+  stepsToReproduce: z.string().max(1000, 'Steps to reproduce must be 1000 characters or less').optional(),
+  expectedBehavior: z.string().max(1000, 'Expected behavior must be 1000 characters or less').optional(),
+  contactEmail: z.string().email('Invalid email address').optional().or(z.literal('')),
+  includeEnvironmentInfo: z.boolean().default(false),
+  environmentInfo: z
+    .object({
+      browser: z.string().optional(),
+      os: z.string().optional(),
+      screenResolution: z.string().optional(),
+      boltVersion: z.string().optional(),
+      aiProviders: z.string().optional(),
+
+=== api.build-apk.ts ===
+import { type ActionFunctionArgs, json } from '@remix-run/cloudflare';
+import { buildAndroidProjectZip, zipFilenameStem, type BuildInput } from '~/lib/.server/build-packages';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('api.build-apk');
+
+/**
+ * POST /api/build-apk
+ *
+ * Body:
+ *   {
+ *     "projectName": "my site",
+ *     "files": [ { "path": "index.html", "content": "<!doctype html>..." }, ... ]
+ *   }
+ *
+ * Collects the workbench web files (sent from the browser) and packages them
+ * into a complete Capacitor Android project as a downloadable .zip.
+ *
+ * Running `npm install && npx cap add android && npm run build:android` on the
+ * downloaded zip produces a signed debug APK at
+ *   android/app/build/outputs/apk/debug/app-debug.apk
+ *
+ * Returns the zip binary (application/zip) with an attachment Content-Disposition.
+ */
+export async function action({ request }: ActionFunctionArgs) {
+
+=== api.build-windows.ts ===
+import { type ActionFunctionArgs, json } from '@remix-run/cloudflare';
+import { buildWindowsProjectZip, zipFilenameStem, type BuildInput } from '~/lib/.server/build-packages';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('api.build-windows');
+
+/**
+ * POST /api/build-windows
+ *
+ * Body:
+ *   {
+ *     "projectName": "my site",
+ *     "files": [ { "path": "index.html", "content": "<!doctype html>..." }, ... ]
+ *   }
+ *
+ * Collects the workbench web files (sent from the browser) and packages them
+ * into a complete Electron + electron-builder Windows project as a downloadable .zip.
+ *
+ * Running `npm install && npm run dist:win` on the downloaded zip produces, in dist/:
+ *   - <ProductName> Setup 1.0.0.exe  (NSIS installer)
+ *   - <ProductName> 1.0.0.exe        (portable single-file executable)
+ *
+ * Returns the zip binary (application/zip) with an attachment Content-Disposition.
+ */
+export async function action({ request }: ActionFunctionArgs) {
+
+=== api.chat.ts ===
+import { type ActionFunctionArgs } from '@remix-run/cloudflare';
+import { createDataStream, generateId } from 'ai';
+import { MAX_RESPONSE_SEGMENTS, MAX_TOKENS, type FileMap } from '~/lib/.server/llm/constants';
+import { CONTINUE_PROMPT } from '~/lib/common/prompts/prompts';
+import { streamText, type Messages, type StreamingOptions } from '~/lib/.server/llm/stream-text';
+import SwitchableStream from '~/lib/.server/llm/switchable-stream';
+import type { IProviderSetting } from '~/types/model';
+import { createScopedLogger } from '~/utils/logger';
+import { getFilePaths, selectContext } from '~/lib/.server/llm/select-context';
+import type { ContextAnnotation, ProgressAnnotation } from '~/types/context';
+import { WORK_DIR } from '~/utils/constants';
+import { createSummary } from '~/lib/.server/llm/create-summary';
+import { getEnabledSdkTools } from '~/lib/.server/llm/sdk-tools';
+import { SDK_TOOLS_COOKIE } from '~/lib/sdk-tool-registry';
+import { extractPropertiesFromMessage } from '~/lib/.server/llm/utils';
+import type { DesignScheme } from '~/types/design-scheme';
+import { MCPService } from '~/lib/services/mcpService';
+import { StreamRecoveryManager } from '~/lib/.server/llm/stream-recovery';
+
+export async function action(args: ActionFunctionArgs) {
+  return chatAction(args);
+}
+
+const logger = createScopedLogger('api.chat');
+
+
+=== api.check-env-key.ts ===
+import type { LoaderFunction } from '@remix-run/cloudflare';
+import { LLMManager } from '~/lib/modules/llm/manager';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+
+export const loader: LoaderFunction = async ({ context, request }) => {
+  const url = new URL(request.url);
+  const provider = url.searchParams.get('provider');
+
+  if (!provider) {
+    return Response.json({ isSet: false });
+  }
+
+  const llmManager = LLMManager.getInstance(context?.cloudflare?.env as any);
+  const providerInstance = llmManager.getProvider(provider);
+
+  if (!providerInstance || !providerInstance.config.apiTokenKey) {
+    return Response.json({ isSet: false });
+  }
+
+  const envVarName = providerInstance.config.apiTokenKey;
+
+  // Get API keys from cookie
+  const cookieHeader = request.headers.get('Cookie');
+  const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+
+=== api.configured-providers.ts ===
+import type { LoaderFunction } from '@remix-run/cloudflare';
+import { json } from '@remix-run/cloudflare';
+import { LLMManager } from '~/lib/modules/llm/manager';
+import { LOCAL_PROVIDERS } from '~/lib/stores/settings';
+
+interface ConfiguredProvider {
+  name: string;
+  isConfigured: boolean;
+  configMethod: 'environment' | 'none';
+}
+
+interface ConfiguredProvidersResponse {
+  providers: ConfiguredProvider[];
+}
+
+/**
+ * API endpoint that detects which providers are configured via environment variables
+ * This helps auto-enable providers that have been set up by the user
+ */
+export const loader: LoaderFunction = async ({ context }) => {
+  try {
+    const llmManager = LLMManager.getInstance(context?.cloudflare?.env as any);
+    const configuredProviders: ConfiguredProvider[] = [];
+
+    // Check each local provider for environment configuration
+
+=== api.enhancer.ts ===
+import { type ActionFunctionArgs } from '@remix-run/cloudflare';
+import { streamText } from '~/lib/.server/llm/stream-text';
+import { stripIndents } from '~/utils/stripIndent';
+import type { ProviderInfo } from '~/types/model';
+import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
+import { createScopedLogger } from '~/utils/logger';
+
+export async function action(args: ActionFunctionArgs) {
+  return enhancerAction(args);
+}
+
+const logger = createScopedLogger('api.enhancher');
+
+async function enhancerAction({ context, request }: ActionFunctionArgs) {
+  const { message, model, provider } = await request.json<{
+    message: string;
+    model: string;
+    provider: ProviderInfo;
+    apiKeys?: Record<string, string>;
+  }>();
+
+  const { name: providerName } = provider;
+
+  // validate 'model' and 'provider' fields
+  if (!model || typeof model !== 'string') {
+
+=== api.export-api-keys.ts ===
+import type { LoaderFunction } from '@remix-run/cloudflare';
+import { LLMManager } from '~/lib/modules/llm/manager';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+
+export const loader: LoaderFunction = async ({ context, request }) => {
+  // Get API keys from cookie
+  const cookieHeader = request.headers.get('Cookie');
+  const apiKeysFromCookie = getApiKeysFromCookie(cookieHeader);
+
+  // Initialize the LLM manager to access environment variables
+  const llmManager = LLMManager.getInstance(context?.cloudflare?.env as any);
+
+  // Get all provider instances to find their API token keys
+  const providers = llmManager.getAllProviders();
+
+  // Create a comprehensive API keys object
+  const apiKeys: Record<string, string> = { ...apiKeysFromCookie };
+
+  // For each provider, check all possible sources for API keys
+  for (const provider of providers) {
+    if (!provider.config.apiTokenKey) {
+      continue;
+    }
+
+    const envVarName = provider.config.apiTokenKey;
+
+=== api.export-github.ts ===
+import { type ActionFunctionArgs, json } from '@remix-run/cloudflare';
+import { collectBoltFiles } from '~/lib/.server/collect-bolt-files';
+import { exportToGitHub } from '~/lib/.server/github-export';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('api.export-github');
+
+/**
+ * POST /api/export-github
+ *
+ * Body:
+ *   {
+ *     "token":      "ghp_xxx",          // GitHub personal access token (repo scope)
+ *     "repoName":   "my-bolt-diy",      // Repository name to create
+ *     "description":"Exported project", // Optional
+ *     "isPrivate":  false               // Optional, defaults to false
+ *   }
+ *
+ * Collects the entire AlphaCode project from the server filesystem and pushes
+ * it to a brand-new GitHub repository in a single commit.
+ */
+export async function action({ request }: ActionFunctionArgs) {
+  if (request.method !== 'POST') {
+    return json({ success: false, error: 'Method not allowed' }, { status: 405 });
+  }
+
+=== api.git-info.ts ===
+import { json } from '@remix-run/cloudflare';
+import { execSync } from 'child_process';
+import { existsSync } from 'fs';
+
+export async function loader() {
+  try {
+    // Check if we're in a git repository
+    if (!existsSync('.git')) {
+      return json({
+        branch: 'unknown',
+        commit: 'unknown',
+        isDirty: false,
+      });
+    }
+
+    // Get current branch
+    const branch = execSync('git rev-parse --abbrev-ref HEAD', { encoding: 'utf8' }).trim();
+
+    // Get current commit hash
+    const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
+
+    // Check if working directory is dirty
+    const statusOutput = execSync('git status --porcelain', { encoding: 'utf8' });
+    const isDirty = statusOutput.trim().length > 0;
+
+
+=== api.git-proxy.$.ts ===
+import { json } from '@remix-run/cloudflare';
+import type { ActionFunctionArgs, LoaderFunctionArgs } from '@remix-run/cloudflare';
+
+// Allowed headers to forward to the target server
+const ALLOW_HEADERS = [
+  'accept-encoding',
+  'accept-language',
+  'accept',
+  'access-control-allow-origin',
+  'authorization',
+  'cache-control',
+  'connection',
+  'content-length',
+  'content-type',
+  'dnt',
+  'pragma',
+  'range',
+  'referer',
+  'user-agent',
+  'x-authorization',
+  'x-http-method-override',
+  'x-requested-with',
+];
+
+// Headers to expose from the target server's response
+
+=== api.github-branches.ts ===
+import { json } from '@remix-run/cloudflare';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { withSecurity } from '~/lib/security';
+
+interface GitHubBranch {
+  name: string;
+  commit: {
+    sha: string;
+    url: string;
+  };
+  protected: boolean;
+}
+
+interface BranchInfo {
+  name: string;
+  sha: string;
+  protected: boolean;
+  isDefault: boolean;
+}
+
+async function githubBranchesLoader({ request, context }: { request: Request; context: any }) {
+  try {
+    let owner: string;
+    let repo: string;
+    let githubToken: string;
+
+=== api.github-stats.ts ===
+import { json } from '@remix-run/cloudflare';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { withSecurity } from '~/lib/security';
+import type { GitHubUserResponse, GitHubStats } from '~/types/GitHub';
+
+async function githubStatsLoader({ request, context }: { request: Request; context: any }) {
+  try {
+    // Get API keys from cookies (server-side only)
+    const cookieHeader = request.headers.get('Cookie');
+    const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+    // Try to get GitHub token from various sources
+    const githubToken =
+      apiKeys.GITHUB_API_KEY ||
+      apiKeys.VITE_GITHUB_ACCESS_TOKEN ||
+      context?.cloudflare?.env?.GITHUB_TOKEN ||
+      context?.cloudflare?.env?.VITE_GITHUB_ACCESS_TOKEN ||
+      process.env.GITHUB_TOKEN ||
+      process.env.VITE_GITHUB_ACCESS_TOKEN;
+
+    if (!githubToken) {
+      return json({ error: 'GitHub token not found' }, { status: 401 });
+    }
+
+    // Get user info first
+
+=== api.github-template.ts ===
+import { json } from '@remix-run/cloudflare';
+import JSZip from 'jszip';
+
+// Function to detect if we're running in Cloudflare
+function isCloudflareEnvironment(context: any): boolean {
+  // Check if we're in production AND have Cloudflare Pages specific env vars
+  const isProduction = process.env.NODE_ENV === 'production';
+  const hasCfPagesVars = !!(
+    context?.cloudflare?.env?.CF_PAGES ||
+    context?.cloudflare?.env?.CF_PAGES_URL ||
+    context?.cloudflare?.env?.CF_PAGES_COMMIT_SHA
+  );
+
+  return isProduction && hasCfPagesVars;
+}
+
+// Cloudflare-compatible method using GitHub Contents API
+async function fetchRepoContentsCloudflare(repo: string, githubToken?: string) {
+  const baseUrl = 'https://api.github.com';
+
+  // Get repository info to find default branch
+  const repoResponse = await fetch(`${baseUrl}/repos/${repo}`, {
+    headers: {
+      Accept: 'application/vnd.github.v3+json',
+      'User-Agent': 'alphacode-app',
+
+=== api.github-user.ts ===
+import { json } from '@remix-run/cloudflare';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { withSecurity } from '~/lib/security';
+
+async function githubUserLoader({ request, context }: { request: Request; context: any }) {
+  try {
+    // Get API keys from cookies (server-side only)
+    const cookieHeader = request.headers.get('Cookie');
+    const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+    // Try to get GitHub token from various sources
+    const githubToken =
+      apiKeys.GITHUB_API_KEY ||
+      apiKeys.VITE_GITHUB_ACCESS_TOKEN ||
+      context?.cloudflare?.env?.GITHUB_TOKEN ||
+      context?.cloudflare?.env?.VITE_GITHUB_ACCESS_TOKEN ||
+      process.env.GITHUB_TOKEN ||
+      process.env.VITE_GITHUB_ACCESS_TOKEN;
+
+    if (!githubToken) {
+      return json({ error: 'GitHub token not found' }, { status: 401 });
+    }
+
+    // Make server-side request to GitHub API
+    const response = await fetch('https://api.github.com/user', {
+
+=== api.gitlab-branches.ts ===
+import { json } from '@remix-run/cloudflare';
+import { withSecurity } from '~/lib/security';
+
+interface GitLabBranch {
+  name: string;
+  commit: {
+    id: string;
+    short_id: string;
+  };
+  protected: boolean;
+  default: boolean;
+  can_push: boolean;
+}
+
+interface BranchInfo {
+  name: string;
+  sha: string;
+  protected: boolean;
+  isDefault: boolean;
+  canPush: boolean;
+}
+
+async function gitlabBranchesLoader({ request }: { request: Request }) {
+  try {
+    const body: any = await request.json();
+
+=== api.gitlab-projects.ts ===
+import { json } from '@remix-run/cloudflare';
+import { withSecurity } from '~/lib/security';
+import type { GitLabProjectInfo } from '~/types/GitLab';
+
+interface GitLabProject {
+  id: number;
+  name: string;
+  path_with_namespace: string;
+  description: string;
+  web_url: string;
+  http_url_to_repo: string;
+  star_count: number;
+  forks_count: number;
+  updated_at: string;
+  default_branch: string;
+  visibility: string;
+}
+
+async function gitlabProjectsLoader({ request }: { request: Request }) {
+  try {
+    const body: any = await request.json();
+    const { token, gitlabUrl = 'https://gitlab.com' } = body;
+
+    if (!token) {
+      return json({ error: 'GitLab token is required' }, { status: 400 });
+
+=== api.health.ts ===
+import { json, type LoaderFunctionArgs } from '@remix-run/cloudflare';
+
+export const loader = async ({ request: _request }: LoaderFunctionArgs) => {
+  return json({
+    status: 'healthy',
+    timestamp: new Date().toISOString(),
+  });
+};
+
+=== api.llmcall.ts ===
+import { type ActionFunctionArgs } from '@remix-run/cloudflare';
+import { streamText } from '~/lib/.server/llm/stream-text';
+import type { IProviderSetting, ProviderInfo } from '~/types/model';
+import { generateText } from 'ai';
+import { PROVIDER_LIST } from '~/utils/constants';
+import { MAX_TOKENS, PROVIDER_COMPLETION_LIMITS, isReasoningModel } from '~/lib/.server/llm/constants';
+import { LLMManager } from '~/lib/modules/llm/manager';
+import type { ModelInfo } from '~/lib/modules/llm/types';
+import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
+import { createScopedLogger } from '~/utils/logger';
+
+export async function action(args: ActionFunctionArgs) {
+  return llmCallAction(args);
+}
+
+async function getModelList(options: {
+  apiKeys?: Record<string, string>;
+  providerSettings?: Record<string, IProviderSetting>;
+  serverEnv?: Record<string, string>;
+}) {
+  const llmManager = LLMManager.getInstance(import.meta.env);
+  return llmManager.updateModelList(options);
+}
+
+const logger = createScopedLogger('api.llmcall');
+
+=== api.mcp-check.ts ===
+import { createScopedLogger } from '~/utils/logger';
+import { MCPService } from '~/lib/services/mcpService';
+
+const logger = createScopedLogger('api.mcp-check');
+
+export async function loader() {
+  try {
+    const mcpService = MCPService.getInstance();
+    const serverTools = await mcpService.checkServersAvailabilities();
+
+    return Response.json(serverTools);
+  } catch (error) {
+    logger.error('Error checking MCP servers:', error);
+    return Response.json({ error: 'Failed to check MCP servers' }, { status: 500 });
+  }
+}
+
+=== api.mcp-update-config.ts ===
+import { type ActionFunctionArgs } from '@remix-run/cloudflare';
+import { createScopedLogger } from '~/utils/logger';
+import { MCPService, type MCPConfig } from '~/lib/services/mcpService';
+
+const logger = createScopedLogger('api.mcp-update-config');
+
+export async function action({ request }: ActionFunctionArgs) {
+  try {
+    const mcpConfig = (await request.json()) as MCPConfig;
+
+    if (!mcpConfig || typeof mcpConfig !== 'object') {
+      return Response.json({ error: 'Invalid MCP servers configuration' }, { status: 400 });
+    }
+
+    const mcpService = MCPService.getInstance();
+    const serverTools = await mcpService.updateConfig(mcpConfig);
+
+    return Response.json(serverTools);
+  } catch (error) {
+    logger.error('Error updating MCP config:', error);
+    return Response.json({ error: 'Failed to update MCP config' }, { status: 500 });
+  }
+}
+
+=== api.models.$provider.ts ===
+import { loader } from './api.models';
+export { loader };
+
+=== api.models.ts ===
+import { json } from '@remix-run/cloudflare';
+import { LLMManager } from '~/lib/modules/llm/manager';
+import type { ModelInfo } from '~/lib/modules/llm/types';
+import type { ProviderInfo } from '~/types/model';
+import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
+
+interface ModelsResponse {
+  modelList: ModelInfo[];
+  providers: ProviderInfo[];
+  defaultProvider: ProviderInfo;
+}
+
+let cachedProviders: ProviderInfo[] | null = null;
+let cachedDefaultProvider: ProviderInfo | null = null;
+
+function getProviderInfo(llmManager: LLMManager) {
+  if (!cachedProviders) {
+    cachedProviders = llmManager.getAllProviders().map((provider) => ({
+      name: provider.name,
+      staticModels: provider.staticModels,
+      getApiKeyLink: provider.getApiKeyLink,
+      labelForGetApiKey: provider.labelForGetApiKey,
+      icon: provider.icon,
+    }));
+  }
+
+=== api.netlify-deploy.ts ===
+import { type ActionFunctionArgs, json } from '@remix-run/cloudflare';
+import crypto from 'crypto';
+import type { NetlifySiteInfo } from '~/types/netlify';
+
+interface DeployRequestBody {
+  siteId?: string;
+  files: Record<string, string>;
+  chatId: string;
+}
+
+async function readNetlifyError(response: Response) {
+  try {
+    const contentType = response.headers.get('content-type') || '';
+
+    if (contentType.includes('application/json')) {
+      const data = (await response.json()) as { message?: string; error?: string } | undefined;
+      return data?.message || data?.error || JSON.stringify(data);
+    }
+
+    const text = await response.text();
+
+    return text;
+  } catch {
+    return undefined;
+  }
+
+=== api.netlify-user.ts ===
+import { json } from '@remix-run/cloudflare';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { withSecurity } from '~/lib/security';
+
+async function netlifyUserLoader({ request, context }: { request: Request; context: any }) {
+  try {
+    // Get API keys from cookies (server-side only)
+    const cookieHeader = request.headers.get('Cookie');
+    const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+    // Try to get Netlify token from various sources
+    const netlifyToken =
+      apiKeys.VITE_NETLIFY_ACCESS_TOKEN ||
+      context?.cloudflare?.env?.VITE_NETLIFY_ACCESS_TOKEN ||
+      process.env.VITE_NETLIFY_ACCESS_TOKEN;
+
+    if (!netlifyToken) {
+      return json({ error: 'Netlify token not found' }, { status: 401 });
+    }
+
+    // Make server-side request to Netlify API
+    const response = await fetch('https://api.netlify.com/api/v1/user', {
+      headers: {
+        Authorization: `Bearer ${netlifyToken}`,
+        'User-Agent': 'alphacode-app',
+
+=== api.supabase-user.ts ===
+import { json } from '@remix-run/cloudflare';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { withSecurity } from '~/lib/security';
+
+async function supabaseUserLoader({ request, context }: { request: Request; context: any }) {
+  try {
+    // Get API keys from cookies (server-side only)
+    const cookieHeader = request.headers.get('Cookie');
+    const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+    // Try to get Supabase token from various sources
+    const supabaseToken =
+      apiKeys.VITE_SUPABASE_ACCESS_TOKEN ||
+      context?.cloudflare?.env?.VITE_SUPABASE_ACCESS_TOKEN ||
+      process.env.VITE_SUPABASE_ACCESS_TOKEN;
+
+    if (!supabaseToken) {
+      return json({ error: 'Supabase token not found' }, { status: 401 });
+    }
+
+    // Make server-side request to Supabase API
+    const response = await fetch('https://api.supabase.com/v1/projects', {
+      headers: {
+        Authorization: `Bearer ${supabaseToken}`,
+        'User-Agent': 'alphacode-app',
+
+=== api.supabase.query.ts ===
+import { type ActionFunctionArgs } from '@remix-run/cloudflare';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('api.supabase.query');
+
+export async function action({ request }: ActionFunctionArgs) {
+  if (request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405 });
+  }
+
+  const authHeader = request.headers.get('Authorization');
+
+  if (!authHeader) {
+    return new Response('No authorization token provided', { status: 401 });
+  }
+
+  try {
+    const { projectId, query } = (await request.json()) as any;
+    logger.debug('Executing query:', { projectId, query });
+
+    const response = await fetch(`https://api.supabase.com/v1/projects/${projectId}/database/query`, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Type': 'application/json',
+
+=== api.supabase.ts ===
+import { json, type ActionFunction } from '@remix-run/cloudflare';
+import type { SupabaseProject } from '~/types/supabase';
+
+export const action: ActionFunction = async ({ request }) => {
+  if (request.method !== 'POST') {
+    return json({ error: 'Method not allowed' }, { status: 405 });
+  }
+
+  try {
+    const { token } = (await request.json()) as any;
+
+    const projectsResponse = await fetch('https://api.supabase.com/v1/projects', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+    });
+
+    if (!projectsResponse.ok) {
+      const errorText = await projectsResponse.text();
+      console.error('Projects fetch failed:', errorText);
+
+      return json({ error: 'Failed to fetch projects' }, { status: 401 });
+    }
+
+
+=== api.supabase.variables.ts ===
+import { json, type ActionFunctionArgs } from '@remix-run/cloudflare';
+
+export async function action({ request }: ActionFunctionArgs) {
+  try {
+    // Add proper type assertion for the request body
+    const body = (await request.json()) as { projectId?: string; token?: string };
+    const { projectId, token } = body;
+
+    if (!projectId || !token) {
+      return json({ error: 'Project ID and token are required' }, { status: 400 });
+    }
+
+    const response = await fetch(`https://api.supabase.com/v1/projects/${projectId}/api-keys`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+    });
+
+    if (!response.ok) {
+      return json({ error: `Failed to fetch API keys: ${response.statusText}` }, { status: response.status });
+    }
+
+    const apiKeys = await response.json();
+
+=== api.system.diagnostics.ts ===
+import { json, type LoaderFunction, type LoaderFunctionArgs } from '@remix-run/cloudflare';
+
+/**
+ * Diagnostic API for troubleshooting connection issues
+ */
+
+interface AppContext {
+  env?: {
+    GITHUB_ACCESS_TOKEN?: string;
+    NETLIFY_TOKEN?: string;
+  };
+}
+
+export const loader: LoaderFunction = async ({ request, context }: LoaderFunctionArgs & { context: AppContext }) => {
+  // Get environment variables
+  const envVars = {
+    hasGithubToken: Boolean(process.env.GITHUB_ACCESS_TOKEN || context.env?.GITHUB_ACCESS_TOKEN),
+    hasNetlifyToken: Boolean(process.env.NETLIFY_TOKEN || context.env?.NETLIFY_TOKEN),
+    nodeEnv: process.env.NODE_ENV,
+  };
+
+  // Check cookies
+  const cookieHeader = request.headers.get('Cookie') || '';
+  const cookies = cookieHeader.split(';').reduce(
+    (acc, cookie) => {
+
+=== api.system.disk-info.ts ===
+import type { ActionFunctionArgs, LoaderFunction } from '@remix-run/cloudflare';
+import { json } from '@remix-run/cloudflare';
+
+// Only import child_process if we're not in a Cloudflare environment
+let execSync: any;
+
+try {
+  // Check if we're in a Node.js environment
+  if (typeof process !== 'undefined' && process.platform) {
+    // Using dynamic import to avoid require()
+    const childProcess = { execSync: null };
+    execSync = childProcess.execSync;
+  }
+} catch {
+  // In Cloudflare environment, this will fail, which is expected
+  console.log('Running in Cloudflare environment, child_process not available');
+}
+
+// For development environments, we'll always provide mock data if real data isn't available
+const isDevelopment = process.env.NODE_ENV === 'development';
+
+interface DiskInfo {
+  filesystem: string;
+  size: number;
+  used: number;
+
+=== api.system.git-info.ts ===
+import { json, type LoaderFunction, type LoaderFunctionArgs } from '@remix-run/cloudflare';
+
+interface GitInfo {
+  local: {
+    commitHash: string;
+    branch: string;
+    commitTime: string;
+    author: string;
+    email: string;
+    remoteUrl: string;
+    repoName: string;
+  };
+  github?: {
+    currentRepo?: {
+      fullName: string;
+      defaultBranch: string;
+      stars: number;
+      forks: number;
+      openIssues?: number;
+    };
+  };
+  isForked?: boolean;
+  timestamp?: string;
+}
+
+
+=== api.update.ts ===
+import { json, type ActionFunction } from '@remix-run/cloudflare';
+
+export const action: ActionFunction = async ({ request }) => {
+  if (request.method !== 'POST') {
+    return json({ error: 'Method not allowed' }, { status: 405 });
+  }
+
+  return json(
+    {
+      error: 'Updates must be performed manually in a server environment',
+      instructions: [
+        '1. Navigate to the project directory',
+        '2. Run: git fetch upstream',
+        '3. Run: git pull upstream main',
+        '4. Run: pnpm install',
+        '5. Run: pnpm run build',
+      ],
+    },
+    { status: 400 },
+  );
+};
+
+=== api.vercel-deploy.ts ===
+import { type ActionFunctionArgs, type LoaderFunctionArgs, json } from '@remix-run/cloudflare';
+import type { VercelProjectInfo } from '~/types/vercel';
+
+// Function to detect framework from project files
+const detectFramework = (files: Record<string, string>): string => {
+  // Check for package.json first
+  const packageJson = files['package.json'];
+
+  if (packageJson) {
+    try {
+      const pkg = JSON.parse(packageJson);
+      const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
+
+      // Check for specific frameworks
+      if (dependencies.next) {
+        return 'nextjs';
+      }
+
+      if (dependencies.react && dependencies['@remix-run/react']) {
+        return 'remix';
+      }
+
+      if (dependencies.react && dependencies.vite) {
+        return 'vite';
+      }
+
+=== api.vercel-user.ts ===
+import { json } from '@remix-run/cloudflare';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { withSecurity } from '~/lib/security';
+
+async function vercelUserLoader({ request, context }: { request: Request; context: any }) {
+  try {
+    // Get API keys from cookies (server-side only)
+    const cookieHeader = request.headers.get('Cookie');
+    const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+    // Try to get Vercel token from various sources
+    let vercelToken =
+      apiKeys.VITE_VERCEL_ACCESS_TOKEN ||
+      context?.cloudflare?.env?.VITE_VERCEL_ACCESS_TOKEN ||
+      process.env.VITE_VERCEL_ACCESS_TOKEN;
+
+    // Also check for token in request headers (for direct API calls)
+    if (!vercelToken) {
+      const authHeader = request.headers.get('Authorization');
+
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        vercelToken = authHeader.substring(7);
+      }
+    }
+
+
+=== api.web-search.ts ===
+import { json } from '@remix-run/cloudflare';
+import type { ActionFunctionArgs } from '@remix-run/cloudflare';
+import { isAllowedUrl } from '~/utils/url';
+
+const MAX_CONTENT_LENGTH = 8000;
+
+const FETCH_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.5',
+};
+
+function extractTitle(html: string): string {
+  const match = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  return match ? match[1].trim() : '';
+}
+
+function extractMetaDescription(html: string): string {
+  const match = html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']*)["'][^>]*>/i);
+
+  if (match) {
+    return match[1].trim();
+  }

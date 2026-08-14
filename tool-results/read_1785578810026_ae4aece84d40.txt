@@ -1,0 +1,911 @@
+     1→import { tool, type ToolSet } from 'ai';
+     2→import { z } from 'zod';
+     3→import ZAI from 'z-ai-web-dev-sdk';
+     4→import { SDK_TOOLS, SDK_DEFAULT_ENABLED_IDS } from '~/lib/sdk-tool-registry';
+     5→import { createScopedLogger } from '~/utils/logger';
+     6→
+     7→const logger = createScopedLogger('sdk-tools');
+     8→
+     9→/*
+    10→ * The z-ai-web-dev-sdk client is async to construct, so we cache the promise.
+    11→ * It reads its baseUrl + apiKey from the environment config file
+    12→ * (/etc/.z-ai-config, ~/.z-ai-config, or ./.z-ai-config) — no user key needed.
+    13→ */
+    14→let zaiPromise: Promise<ZAI> | null = null;
+    15→
+    16→async function getZai(): Promise<ZAI> {
+    17→  if (!zaiPromise) {
+    18→    zaiPromise = ZAI.create();
+    19→  }
+    20→
+    21→  return zaiPromise;
+    22→}
+    23→
+    24→/** Default vision model used by the OCR / image-understanding tool. */
+    25→const VISION_MODEL = 'glm-4.5v';
+    26→
+    27→/*
+    28→ * BUILD-TASK MISUSE GUARD
+    29→ * -----------------------
+    30→ * Some models (notably GLM-4.5) are "tool-happy": when SDK tools are
+    31→ * available, they call them compulsively even for pure build tasks. The most
+    32→ * common abuse patterns are:
+    33→ *
+    34→ *   1. The model emits a build-announcement sentence ("I'll create a beautiful
+    35→ *      modern button component for you...") and then calls text_to_speech to
+    36→ *      read ITS OWN announcement aloud — instead of writing the button code.
+    37→ *   2. The model calls web_search / page_reader to "research" how to build
+    38→ *      something before writing code — instead of just writing the code.
+    39→ *
+    40→ * Prompt-level instructions help but are not 100% reliable with GLM-4.5. This
+    41→ * guard runs server-side inside each tool's execute() function. When misuse is
+    42→ * detected, the tool returns a structured error instead of executing, and the
+    43→ * AI SDK feeds that error back to the model as the tool result — which forces
+    44→ * the model to correct course and write the <boltArtifact> code instead.
+    45→ *
+    46→ * The error message explicitly tells the model what to do, so the recovery is
+    47→ * automatic and the user ends up with the correct output (working code).
+    48→ */
+    49→
+    50→/**
+    51→ * First-person announcement prefixes that indicate the model is reading its
+    52→ * own status text aloud rather than synthesising user-requested content.
+    53→ */
+    54→const ANNOUNCEMENT_PREFIXES = [
+    55→  "i'll",
+    56→  'i will',
+    57→  'i am going to',
+    58→  "i'm going to",
+    59→  'i am creating',
+    60→  "i'm creating",
+    61→  'i am building',
+    62→  "i'm building",
+    63→  'i am making',
+    64→  "i'm making",
+    65→  'i am writing',
+    66→  "i'm writing",
+    67→  'let me create',
+    68→  'let me build',
+    69→  'let me make',
+    70→  'let me write',
+    71→  'i will create',
+    72→  'i will build',
+    73→  'i will make',
+    74→  'i will write',
+    75→  "sure, i'll",
+    76→  "certainly, i'll",
+    77→  "of course, i'll",
+    78→  "i'll now",
+    79→  "now i'll",
+    80→  "i'll go ahead",
+    81→
+    82→  /*
+    83→   * Gerund forms — the model often rephrases its announcement to avoid
+    84→   * first-person, e.g. "Creating a modern button with hover effects..."
+    85→   * These are still build-announcements, not user-requested TTS content.
+    86→   */
+    87→  'creating a',
+    88→  'creating an',
+    89→  'creating the',
+    90→  'building a',
+    91→  'building an',
+    92→  'building the',
+    93→  'making a',
+    94→  'making an',
+    95→  'making the',
+    96→  'writing a',
+    97→  'writing an',
+    98→  'writing the',
+    99→  'designing a',
+   100→  'designing an',
+   101→  'designing the',
+   102→  'generating a',
+   103→  'generating an',
+   104→  'adding a',
+   105→  'adding an',
+   106→  'implementing a',
+   107→  'implementing an',
+   108→  'setting up a',
+   109→  'setting up an',
+   110→  'developing a',
+   111→  'developing an',
+   112→  'i am adding',
+   113→  "i'm adding",
+   114→  'i am generating',
+   115→  "i'm generating",
+   116→  'i am designing',
+   117→  "i'm designing",
+   118→];
+   119→
+   120→/**
+   121→ * Build-task verbs/nouns that, combined with an announcement prefix, signal
+   122→ * the model is announcing a build action rather than synthesising real TTS
+   123→ * content requested by the user.
+   124→ */
+   125→const BUILD_KEYWORDS = [
+   126→  'button',
+   127→  'component',
+   128→  'app',
+   129→  'application',
+   130→  'page',
+   131→  'form',
+   132→  'function',
+   133→  'game',
+   134→  'script',
+   135→  'navbar',
+   136→  'header',
+   137→  'footer',
+   138→  'layout',
+   139→  'landing',
+   140→  'todo',
+   141→  'calculator',
+   142→  'website',
+   143→  'site',
+   144→  'ui',
+   145→  'interface',
+   146→  'feature',
+   147→  'module',
+   148→  'widget',
+   149→  'card',
+   150→  'modal',
+   151→  'dialog',
+   152→  'table',
+   153→  'chart',
+   154→  'dashboard',
+   155→  'nav',
+   156→  'menu',
+   157→  'sidebar',
+   158→  'hero',
+   159→  'section',
+   160→  'template',
+   161→  'scaffold',
+   162→  'project',
+   163→  'code',
+   164→
+   165→  /*
+   166→   * Build-description adjectives that commonly appear in the model's
+   167→   * announcement text ("a modern, interactive button with professional
+   168→   * styling and hover effects"). These help catch gerund-form misuse.
+   169→   */
+   170→  'interactive',
+   171→  'responsive',
+   172→  'modern',
+   173→  'beautiful',
+   174→  'professional',
+   175→  'styling',
+   176→  'hover',
+   177→  'animation',
+   178→  'effect',
+   179→];
+   180→
+   181→/**
+   182→ * Detects whether a text_to_speech `input` is the model reading its own
+   183→ * build-announcement aloud (misuse) vs. genuine user-requested TTS content.
+   184→ * Returns a human-readable rejection reason, or null if the call is legitimate.
+   185→ */
+   186→function detectTtsMisuse(input: string): string | null {
+   187→  const trimmed = input.trim().toLowerCase();
+   188→
+   189→  if (trimmed.length === 0) {
+   190→    return null;
+   191→  }
+   192→
+   193→  // Short content (< 30 chars) is almost never a build announcement.
+   194→  if (trimmed.length < 30) {
+   195→    return null;
+   196→  }
+   197→
+   198→  const startsWithAnnouncement = ANNOUNCEMENT_PREFIXES.some((p) => trimmed.startsWith(p));
+   199→
+   200→  if (!startsWithAnnouncement) {
+   201→    return null;
+   202→  }
+   203→
+   204→  const hasBuildKeyword = BUILD_KEYWORDS.some((k) => trimmed.includes(k));
+   205→
+   206→  if (hasBuildKeyword) {
+   207→    return `Rejected: this text_to_speech call is reading your own build-announcement sentence aloud, which is not what the user asked for. The user asked you to CREATE/BUILD something — you must write the code using <boltArtifact> XML tags (file + shell actions). Do NOT call text_to_speech, web_search, or page_reader for build tasks. Write the <boltArtifact> now.`;
+   208→  }
+   209→
+   210→  /*
+   211→   * Announcement-style text without a build keyword is still suspicious —
+   212→   * reject it, since genuine TTS content is rarely first-person from the
+   213→   * assistant.
+   214→   */
+   215→  return `Rejected: this text_to_speech input appears to be your own announcement/status text rather than content the user asked to hear aloud. Only call text_to_speech when the USER explicitly requests audio (e.g. "read this out loud"). For build tasks, write the <boltArtifact> code directly.`;
+   216→}
+   217→
+   218→/**
+   219→ * Detects whether a web_search `query` is the model "researching" a build task
+   220→ * (misuse) vs. a genuine real-time-information lookup.
+   221→ */
+   222→function detectSearchMisuse(query: string): string | null {
+   223→  const q = query.trim().toLowerCase();
+   224→
+   225→  if (q.length === 0) {
+   226→    return null;
+   227→  }
+   228→
+   229→  // If the query reads like "how to create/build/make X", it is build-research.
+   230→  const buildResearchPatterns = [
+   231→    /^(how to|how do i|how can i)\s+(create|build|make|write|code|design|implement)\b/,
+   232→    /^(create|build|make|write|code|design)\s+(a|an|the|some)?\s*(button|component|app|page|form|function|game|script|navbar|layout|landing|todo|calculator|website|ui|widget|card|modal|table|dashboard|template|scaffold|project)\b/,
+   233→    /\b(button|component|app|form|navbar|landing page|todo app|calculator|dashboard)\s+(design|ideas|inspiration|examples|css|code|tutorial)\b/,
+   234→    /\b(css\s+)?buttons?\s+(design|examples|inspiration|css|code|tutorial|styles)\b/,
+   235→    /\bmodern\s+(button|component|app|ui|form|landing|navbar)\b/,
+   236→    /\bbeautiful\s+(button|component|app|ui|form|landing|navbar)\b/,
+   237→  ];
+   238→
+   239→  for (const pattern of buildResearchPatterns) {
+   240→    if (pattern.test(q)) {
+   241→      return `Rejected: this web_search query is "researching" a build task, which is not allowed. The user asked you to CREATE/BUILD something — you already know how to write that code. Do NOT search the web for inspiration, tutorials, or examples. Write the <boltArtifact> code directly now. Only use web_search when the user explicitly asks about real-time/current information (news, latest versions, current events).`;
+   242→    }
+   243→  }
+   244→
+   245→  return null;
+   246→}
+   247→
+   248→/**
+   249→ * Wraps raw 16-bit signed little-endian PCM data in a WAV (RIFF) container so
+   250→ * that browsers can play it via an <audio> element. Raw PCM has no headers, so
+   251→ * the browser cannot determine the sample rate / channels / bit depth and the
+   252→ * play button silently does nothing. We assume the Z.ai TTS default: 24 kHz,
+   253→ * mono, 16-bit.
+   254→ */
+   255→function pcm16ToWav(pcm: Uint8Array, sampleRate: number, channels: number): Uint8Array {
+   256→  const byteRate = sampleRate * channels * 2; // 16-bit = 2 bytes per sample
+   257→  const blockAlign = channels * 2;
+   258→  const dataLength = pcm.byteLength;
+   259→  const buffer = new ArrayBuffer(44 + dataLength);
+   260→  const view = new DataView(buffer);
+   261→
+   262→  // RIFF header
+   263→  writeString(view, 0, 'RIFF');
+   264→  view.setUint32(4, 36 + dataLength, true);
+   265→  writeString(view, 8, 'WAVE');
+   266→
+   267→  // fmt sub-chunk
+   268→  writeString(view, 12, 'fmt ');
+   269→  view.setUint32(16, 16, true); // sub-chunk size (PCM = 16)
+   270→  view.setUint16(20, 1, true); // audio format (1 = PCM)
+   271→  view.setUint16(22, channels, true);
+   272→  view.setUint32(24, sampleRate, true);
+   273→  view.setUint32(28, byteRate, true);
+   274→  view.setUint16(32, blockAlign, true);
+   275→  view.setUint16(34, 16, true); // bits per sample
+   276→
+   277→  // data sub-chunk
+   278→  writeString(view, 36, 'data');
+   279→  view.setUint32(40, dataLength, true);
+   280→
+   281→  // Copy PCM payload.
+   282→  new Uint8Array(buffer, 44).set(pcm);
+   283→
+   284→  return new Uint8Array(buffer);
+   285→}
+   286→
+   287→function writeString(view: DataView, offset: number, str: string): void {
+   288→  for (let i = 0; i < str.length; i++) {
+   289→    view.setUint8(offset + i, str.charCodeAt(i));
+   290→  }
+   291→}
+   292→
+   293→/**
+   294→ * Detects the real image MIME type from the first bytes of a base64-encoded
+   295→ * image. The Z.ai image-generation API returns a `format` field that is
+   296→ * sometimes inaccurate (e.g. reports "png" while the bytes are actually JPEG),
+   297→ * so we sniff the magic-number prefix instead.
+   298→ */
+   299→function detectImageMime(base64: string): string {
+   300→  if (!base64 || base64.length < 4) {
+   301→    return 'image/png';
+   302→  }
+   303→
+   304→  // JPEG: starts with /9j/ (base64 of FF D8 FF)
+   305→  if (base64.startsWith('/9j/')) {
+   306→    return 'image/jpeg';
+   307→  }
+   308→
+   309→  // PNG: starts with iVBORw (base64 of 89 50 4E 47 0D 0A 1A 0A)
+   310→  if (base64.startsWith('iVBORw')) {
+   311→    return 'image/png';
+   312→  }
+   313→
+   314→  // WebP: starts with UklGR
+   315→  if (base64.startsWith('UklGR')) {
+   316→    return 'image/webp';
+   317→  }
+   318→
+   319→  // GIF: starts with R0lGOD
+   320→  if (base64.startsWith('R0lGOD')) {
+   321→    return 'image/gif';
+   322→  }
+   323→
+   324→  return 'image/png';
+   325→}
+   326→
+   327→/**
+   328→ * Polls the SDK's async-result endpoint until a video generation task finishes
+   329→ * (or times out). Video generation is asynchronous — the create call returns a
+   330→ * task id that must be polled.
+   331→ */
+   332→async function pollVideoResult(taskId: string, maxWaitMs = 120_000): Promise<string> {
+   333→  const zai = await getZai();
+   334→  const start = Date.now();
+   335→
+   336→  while (Date.now() - start < maxWaitMs) {
+   337→    const res = await zai.async.result.query(taskId);
+   338→
+   339→    if (res.task_status === 'SUCCESS') {
+   340→      const url = res.video_result?.[0]?.url || res.video_url || res.url || res.video;
+   341→
+   342→      if (url) {
+   343→        return url;
+   344→      }
+   345→
+   346→      throw new Error('Video task succeeded but no video URL was returned');
+   347→    }
+   348→
+   349→    if (res.task_status === 'FAIL') {
+   350→      throw new Error('Video generation task failed on the server');
+   351→    }
+   352→
+   353→    // Still PROCESSING — wait and retry.
+   354→    await new Promise((resolve) => setTimeout(resolve, 5_000));
+   355→  }
+   356→
+   357→  throw new Error('Video generation timed out after 120s');
+   358→}
+   359→
+   360→/**
+   361→ * Builds the full set of SDK-backed tools — each with a real `execute` function
+   362→ * that calls the z-ai-web-dev-sdk. These are merged into the streamText `tools`
+   363→ * option so the AI can autonomously decide which tool to call and the AI SDK
+   364→ * will run it, feed the result back to the model, and stream the tool call +
+   365→ * result to the frontend (rendered by <ToolInvocations />).
+   366→ */
+   367→export function buildSdkToolSet(contextImages: string[] = []): ToolSet {
+   368→  return {
+   369→    web_search: tool({
+   370→      description:
+   371→        'Search the web for real-time, up-to-date information (news, docs, current data). Use ONLY when the user explicitly asks about recent events, current facts, or real-time information beyond your training. Do NOT use this tool for build/create/code/write tasks — if the user asks to "create a button", "build an app", "write a function", etc., you already know how to do that: write the code directly using <boltArtifact> tags. Never use web_search as a "research" or "inspiration" step before writing code.',
+   372→      parameters: z.object({
+   373→        query: z.string().describe('The search query'),
+   374→        num: z.number().min(1).max(20).optional().describe('Number of results (default 5)'),
+   375→      }),
+   376→      execute: async ({ query, num }) => {
+   377→        try {
+   378→          /*
+   379→           * Guard: reject build-task "research" misuse (e.g. "button design",
+   380→           * "how to create a button"). Forces the model to write code instead.
+   381→           */
+   382→          const misuse = detectSearchMisuse(query);
+   383→
+   384→          if (misuse) {
+   385→            logger.warn(`web_search misuse detected, rejecting query: "${query.slice(0, 80)}"`);
+   386→            return { tool: 'web_search', error: misuse };
+   387→          }
+   388→
+   389→          const zai = await getZai();
+   390→          const results = await zai.functions.invoke('web_search', {
+   391→            query,
+   392→            num: num ?? 5,
+   393→          });
+   394→
+   395→          return {
+   396→            tool: 'web_search',
+   397→            query,
+   398→            count: results.length,
+   399→            results: results.map((r) => ({
+   400→              title: r.name,
+   401→              url: r.url,
+   402→              snippet: r.snippet,
+   403→              source: r.host_name,
+   404→              date: r.date,
+   405→            })),
+   406→          };
+   407→        } catch (error) {
+   408→          logger.error('web_search failed', error);
+   409→          return { tool: 'web_search', error: (error as Error).message };
+   410→        }
+   411→      },
+   412→    }),
+   413→
+   414→    page_reader: tool({
+   415→      description:
+   416→        'Read and extract the full text content of a web page from a URL. Use ONLY when the user explicitly provides a URL and asks you to read/summarise that specific page. Do NOT use this tool for build/create/code/write tasks — if the user asks to "create a button", "build an app", etc., write the code directly using <boltArtifact> tags instead. Never use page_reader to look up docs or "research" before writing code you already know how to write.',
+   417→      parameters: z.object({
+   418→        url: z.string().url().describe('The absolute URL of the page to read'),
+   419→      }),
+   420→      execute: async ({ url }) => {
+   421→        try {
+   422→          /*
+   423→           * Guard: the model sometimes reads random docs/tutorial pages
+   424→           * (vite.dev, cssbuttons.io, etc.) as "research" before building,
+   425→           * instead of just writing the code. We cannot perfectly detect this
+   426→           * from the URL alone, but we log the call so misuse is visible in
+   427→           * the dev log. The web_search guard above catches most build-research
+   428→           * misuse at the search step; page_reader is rarely reached for pure
+   429→           * build tasks once web_search is blocked.
+   430→           */
+   431→          logger.info(`page_reader called for URL: ${url}`);
+   432→
+   433→          const zai = await getZai();
+   434→          const res = await zai.functions.invoke('page_reader', { url });
+   435→
+   436→          return {
+   437→            tool: 'page_reader',
+   438→            url,
+   439→            title: res.data?.title,
+   440→            publishedTime: res.data?.publishedTime,
+   441→            content: res.data?.html,
+   442→          };
+   443→        } catch (error) {
+   444→          logger.error('page_reader failed', error);
+   445→          return { tool: 'page_reader', error: (error as Error).message };
+   446→        }
+   447→      },
+   448→    }),
+   449→
+   450→    text_to_speech: tool({
+   451→      description:
+   452→        'Convert text into natural-sounding spoken audio (text-to-speech). Use ONLY when the USER explicitly asks to hear text read aloud (e.g. "read this out loud", "say this", "make an audio version"). Do NOT use this tool to read your own announcement/status sentences aloud — those are for the user to read as text. Do NOT use for build/create/code tasks.',
+   453→      parameters: z.object({
+   454→        input: z.string().min(1).max(5000).describe('The text to synthesise into speech'),
+   455→        voice: z.string().optional().describe('Voice name (provider-dependent). Omit for default.'),
+   456→      }),
+   457→      execute: async ({ input, voice }) => {
+   458→        try {
+   459→          /*
+   460→           * Guard: reject when the model is reading its own build-announcement
+   461→           * sentence aloud (e.g. "I'll create a beautiful modern button
+   462→           * component for you..."). This is the #1 text_to_speech abuse
+   463→           * pattern with GLM-4.5 — it calls TTS on its own status text
+   464→           * instead of writing the code. Returning an error forces the model
+   465→           * to write the <boltArtifact> code instead.
+   466→           *
+   467→           * NOTE: in build mode, text_to_speech is no longer registered at
+   468→           * all (see BUILD_MODE_EXCLUDED_TOOLS above), so this guard is a
+   469→           * defence-in-depth fallback for discuss mode where the tool is
+   470→           * still available.
+   471→           */
+   472→          const misuse = detectTtsMisuse(input);
+   473→
+   474→          if (misuse) {
+   475→            logger.warn(`text_to_speech misuse detected, rejecting input: "${input.slice(0, 80)}..."`);
+   476→            return { tool: 'text_to_speech', error: misuse };
+   477→          }
+   478→
+   479→          const zai = await getZai();
+   480→
+   481→          /*
+   482→           * The z-ai-web-dev-sdk TTS create() method returns the RAW fetch
+   483→           * Response object (not parsed JSON) — the audio is in the response
+   484→           * body as binary data. We must read it as an ArrayBuffer and
+   485→           * base64-encode it so the frontend can render an <audio> player
+   486→           * via a data URL.
+   487→           *
+   488→           * IMPORTANT: we explicitly request `response_format: 'wav'`.
+   489→           * The API defaults to `audio/pcm` (raw uncompressed PCM samples)
+   490→           * which browsers CANNOT play inside an <audio> element — the player
+   491→           * renders but the play button does nothing. WAV wraps the PCM data
+   492→           * in a RIFF header that browsers can decode natively.
+   493→           */
+   494→          const res = await zai.audio.tts.create({
+   495→            input,
+   496→            response_format: 'wav',
+   497→            ...(voice ? { voice } : {}),
+   498→          });
+   499→
+   500→          // Determine the audio MIME type from the response headers.
+   501→          const contentType = (res as Response)?.headers?.get('content-type') || 'audio/wav';
+   502→          const headerMime = contentType.includes('audio/') ? contentType.split(';')[0].trim() : 'audio/wav';
+   503→
+   504→          // Read the binary audio data.
+   505→          const arrayBuffer = await (res as Response).arrayBuffer();
+   506→          let bytes = new Uint8Array(arrayBuffer);
+   507→
+   508→          /*
+   509→           * Defensive fallback: if the API still returned raw PCM (mime is
+   510→           * audio/pcm, or the data does not start with the RIFF/WAVE
+   511→           * signature), wrap it in a WAV header so the browser can play it.
+   512→           * We assume 16-bit mono PCM at 24 kHz — the Z.ai TTS default.
+   513→           */
+   514→          let mime = headerMime;
+   515→          const isWav =
+   516→            bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+   517→
+   518→          if (!isWav) {
+   519→            bytes = pcm16ToWav(bytes, 24000, 1);
+   520→            mime = 'audio/wav';
+   521→          } else {
+   522→            mime = 'audio/wav';
+   523→          }
+   524→
+   525→          /*
+   526→           * Convert byte array to base64 string in chunks (avoid call-stack
+   527→           * overflow on large audio files).
+   528→           */
+   529→          let binary = '';
+   530→          const chunkSize = 0x8000;
+   531→
+   532→          for (let i = 0; i < bytes.length; i += chunkSize) {
+   533→            binary += String.fromCharCode.apply(
+   534→              null,
+   535→              Array.from(bytes.subarray(i, i + chunkSize)) as unknown as number[],
+   536→            );
+   537→          }
+   538→
+   539→          const audioBase64 = btoa(binary);
+   540→
+   541→          return {
+   542→            tool: 'text_to_speech',
+   543→            success: true,
+   544→            input,
+   545→            mime,
+   546→            audio_base64: audioBase64,
+   547→            note: 'Audio ready — play below.',
+   548→          };
+   549→        } catch (error) {
+   550→          logger.error('text_to_speech failed', error);
+   551→          return { tool: 'text_to_speech', error: (error as Error).message };
+   552→        }
+   553→      },
+   554→    }),
+   555→
+   556→    speech_to_text: tool({
+   557→      description:
+   558→        'Transcribe an audio recording into text (speech-to-text / ASR). Use when the user provides an audio file or asks to transcribe audio.',
+   559→      parameters: z.object({
+   560→        audioBase64: z.string().describe('Base64-encoded audio data (with or without data-URL prefix)'),
+   561→      }),
+   562→      execute: async ({ audioBase64 }) => {
+   563→        try {
+   564→          const zai = await getZai();
+   565→          const cleanBase64 = audioBase64.replace(/^data:audio\/\w+;base64,/, '');
+   566→          const res = await zai.audio.asr.create({ file_base64: cleanBase64 });
+   567→
+   568→          const text = (res as any)?.text || (res as any)?.data?.text || '';
+   569→
+   570→          return {
+   571→            tool: 'speech_to_text',
+   572→            success: true,
+   573→            transcript: text,
+   574→          };
+   575→        } catch (error) {
+   576→          logger.error('speech_to_text failed', error);
+   577→          return { tool: 'speech_to_text', error: (error as Error).message };
+   578→        }
+   579→      },
+   580→    }),
+   581→
+   582→    image_generation: tool({
+   583→      description:
+   584→        'Generate a new image from a text description (text-to-image). Use when the user asks to create, draw, or generate an image or picture.',
+   585→      parameters: z.object({
+   586→        prompt: z.string().min(1).describe('Detailed description of the image to generate'),
+   587→        size: z
+   588→          .enum(['1024x1024', '768x1344', '864x1152', '1344x768', '1152x864', '1440x720', '720x1440'])
+   589→          .optional()
+   590→          .describe('Image dimensions (default 1024x1024)'),
+   591→      }),
+   592→      execute: async ({ prompt, size }) => {
+   593→        try {
+   594→          const zai = await getZai();
+   595→          const res = await zai.images.generations.create({
+   596→            prompt,
+   597→            size: size ?? '1024x1024',
+   598→          });
+   599→
+   600→          const b64 = res.data?.[0]?.base64 || null;
+   601→
+   602→          return {
+   603→            tool: 'image_generation',
+   604→            success: true,
+   605→            prompt,
+   606→            mime: b64 ? detectImageMime(b64) : 'image/png',
+   607→            image_base64: b64,
+   608→            note: b64 ? 'Image generated — shown below.' : 'Generation call succeeded but no image was returned.',
+   609→          };
+   610→        } catch (error) {
+   611→          logger.error('image_generation failed', error);
+   612→          return { tool: 'image_generation', error: (error as Error).message };
+   613→        }
+   614→      },
+   615→    }),
+   616→
+   617→    image_editing: tool({
+   618→      description:
+   619→        'Edit or transform an existing image using a text prompt (image-to-image). Use when the user wants to modify, restyle, or edit an image they provide. If the user has uploaded an image in this conversation, you can OMIT the "image" parameter — the most recently uploaded image will be used automatically. Only provide the "image" parameter (a base64 data URL) if you are editing an image that was NOT uploaded by the user (e.g. one you generated or fetched).',
+   620→      parameters: z.object({
+   621→        prompt: z.string().min(1).describe('Description of the edit to apply'),
+   622→        image: z
+   623→          .string()
+   624→          .optional()
+   625→          .describe(
+   626→            'Base64-encoded source image as a data URL (e.g. data:image/png;base64,...). OMIT this if the user uploaded an image — it will be auto-detected from the conversation.',
+   627→          ),
+   628→        size: z
+   629→          .enum(['1024x1024', '768x1344', '864x1152', '1344x768', '1152x864', '1440x720', '720x1440'])
+   630→          .optional()
+   631→          .describe('Output dimensions (default 1024x1024)'),
+   632→      }),
+   633→      execute: async ({ prompt, image, size }) => {
+   634→        try {
+   635→          /*
+   636→           * Resolve the source image: use the explicit `image` parameter if
+   637→           * provided, otherwise fall back to the most recently uploaded image
+   638→           * from the conversation (passed in as contextImages by the backend).
+   639→           * This lets the AI edit an uploaded image without needing to pass
+   640→           * the (very large) base64 string — it just calls the tool with a
+   641→           * prompt and the backend figures out which image to use.
+   642→           */
+   643→          let imageSource = image;
+   644→
+   645→          if (!imageSource) {
+   646→            if (contextImages.length === 0) {
+   647→              return {
+   648→                tool: 'image_editing',
+   649→                error:
+   650→                  'No source image provided. The user has not uploaded an image in this conversation, and no explicit "image" parameter was given. Ask the user to upload an image first.',
+   651→              };
+   652→            }
+   653→
+   654→            imageSource = contextImages[contextImages.length - 1];
+   655→          }
+   656→
+   657→          const zai = await getZai();
+   658→
+   659→          /*
+   660→           * Ensure the image is a full data URL. The API's image-to-image
+   661→           * endpoint requires `images: [{ url: <data-url> }]` — raw base64
+   662→           * without the data-URL prefix is rejected with "must provide images".
+   663→           */
+   664→          const dataUrl = imageSource.startsWith('data:') ? imageSource : `data:image/png;base64,${imageSource}`;
+   665→
+   666→          const res = await zai.images.generations.edit({
+   667→            prompt,
+   668→            images: [{ url: dataUrl }],
+   669→            size: size ?? '1024x1024',
+   670→          });
+   671→
+   672→          const b64 = res.data?.[0]?.base64 || null;
+   673→
+   674→          return {
+   675→            tool: 'image_editing',
+   676→            success: true,
+   677→            prompt,
+   678→            mime: b64 ? detectImageMime(b64) : 'image/png',
+   679→            image_base64: b64,
+   680→            note: b64 ? 'Edited image ready — shown below.' : 'Edit call succeeded but no image was returned.',
+   681→          };
+   682→        } catch (error) {
+   683→          logger.error('image_editing failed', error);
+   684→          return { tool: 'image_editing', error: (error as Error).message };
+   685→        }
+   686→      },
+   687→    }),
+   688→
+   689→    image_search: tool({
+   690→      description:
+   691→        'Search the web for real, existing images matching a query. Use when the user wants to find photos, pictures, or illustrations that already exist online.',
+   692→      parameters: z.object({
+   693→        query: z.string().min(1).describe('What to search images for'),
+   694→        count: z.number().min(1).max(20).optional().describe('Number of images (default 5)'),
+   695→      }),
+   696→      execute: async ({ query, count }) => {
+   697→        try {
+   698→          const zai = await getZai();
+   699→          const res = await zai.images.search.create({
+   700→            query,
+   701→            count: count ?? 5,
+   702→          });
+   703→
+   704→          return {
+   705→            tool: 'image_search',
+   706→            query,
+   707→            count: res.results?.length ?? 0,
+   708→            results: (res.results || []).map((r) => ({
+   709→              url: r.original_url,
+   710→              caption: r.caption,
+   711→              source: r.source,
+   712→              width: r.original_width,
+   713→              height: r.original_height,
+   714→            })),
+   715→          };
+   716→        } catch (error) {
+   717→          logger.error('image_search failed', error);
+   718→          return { tool: 'image_search', error: (error as Error).message };
+   719→        }
+   720→      },
+   721→    }),
+   722→
+   723→    video_generation: tool({
+   724→      description:
+   725→        'Generate a short video from a text prompt (text-to-video). Use when the user asks to create or generate a video. Generation is asynchronous and may take up to 2 minutes.',
+   726→      parameters: z.object({
+   727→        prompt: z.string().min(1).describe('Description of the video to generate'),
+   728→        withAudio: z.boolean().optional().describe('Whether to include audio (default true)'),
+   729→      }),
+   730→      execute: async ({ prompt, withAudio }) => {
+   731→        try {
+   732→          const zai = await getZai();
+   733→          const task = await zai.video.generations.create({
+   734→            prompt,
+   735→            with_audio: withAudio ?? true,
+   736→          });
+   737→
+   738→          if (task.task_status === 'SUCCESS') {
+   739→            // Some providers return synchronously.
+   740→            const url = (task as any).video_result?.[0]?.url || (task as any).url;
+   741→
+   742→            if (url) {
+   743→              return { tool: 'video_generation', success: true, prompt, video_url: url };
+   744→            }
+   745→          }
+   746→
+   747→          if (task.task_status === 'FAIL') {
+   748→            throw new Error('Video generation was rejected by the server');
+   749→          }
+   750→
+   751→          // Poll for completion.
+   752→          const videoUrl = await pollVideoResult(task.id);
+   753→
+   754→          return {
+   755→            tool: 'video_generation',
+   756→            success: true,
+   757→            prompt,
+   758→            task_id: task.id,
+   759→            video_url: videoUrl,
+   760→          };
+   761→        } catch (error) {
+   762→          logger.error('video_generation failed', error);
+   763→          return { tool: 'video_generation', error: (error as Error).message };
+   764→        }
+   765→      },
+   766→    }),
+   767→
+   768→    vision_ocr: tool({
+   769→      description:
+   770→        'Understand an image, extract text from it (OCR), or describe its visual content using a vision model. Use when the user provides an image and asks to read text from it, analyse it, or describe it. If the user has uploaded an image in this conversation, you can OMIT the "imageUrl" parameter — the most recently uploaded image will be used automatically.',
+   771→      parameters: z.object({
+   772→        imageUrl: z
+   773→          .string()
+   774→          .optional()
+   775→          .describe(
+   776→            'URL or data-URL of the image to analyse. OMIT this if the user uploaded an image — it will be auto-detected from the conversation.',
+   777→          ),
+   778→        task: z.string().describe('What to do with the image, e.g. "Extract all text (OCR)" or "Describe this image"'),
+   779→      }),
+   780→      execute: async ({ imageUrl, task }) => {
+   781→        try {
+   782→          /*
+   783→           * Resolve the source image: use the explicit `imageUrl` parameter
+   784→           * if provided, otherwise fall back to the most recently uploaded
+   785→           * image from the conversation (contextImages). This mirrors the
+   786→           * image_editing tool's approach and allows the AI to analyse a
+   787→           * user-uploaded image without needing to pass the (very large)
+   788→           * base64 string.
+   789→           */
+   790→          let resolvedUrl = imageUrl;
+   791→
+   792→          if (!resolvedUrl) {
+   793→            if (contextImages.length === 0) {
+   794→              return {
+   795→                tool: 'vision_ocr',
+   796→                error:
+   797→                  'No source image provided. The user has not uploaded an image in this conversation, and no explicit "imageUrl" parameter was given.',
+   798→              };
+   799→            }
+   800→
+   801→            resolvedUrl = contextImages[contextImages.length - 1];
+   802→          }
+   803→
+   804→          const zai = await getZai();
+   805→          const res = await zai.chat.completions.createVision({
+   806→            model: VISION_MODEL,
+   807→            messages: [
+   808→              {
+   809→                role: 'user',
+   810→                content: [
+   811→                  { type: 'text', text: task },
+   812→                  { type: 'image_url', image_url: { url: resolvedUrl } },
+   813→                ],
+   814→              },
+   815→            ],
+   816→          });
+   817→
+   818→          const text = (res as any)?.choices?.[0]?.message?.content || (res as any)?.choices?.[0]?.delta?.content || '';
+   819→
+   820→          return {
+   821→            tool: 'vision_ocr',
+   822→            success: true,
+   823→            task,
+   824→            result: typeof text === 'string' ? text : JSON.stringify(text),
+   825→          };
+   826→        } catch (error) {
+   827→          logger.error('vision_ocr failed', error);
+   828→          return { tool: 'vision_ocr', error: (error as Error).message };
+   829→        }
+   830→      },
+   831→    }),
+   832→  };
+   833→}
+   834→
+   835→/*
+   836→ * Tools that are EXCLUDED in build mode. GLM-4.5 (and similar tool-happy
+   837→ * models) compulsively call ANY available tool when the user asks to
+   838→ * build/create code, instead of writing the code:
+   839→ *
+   840→ *   - "create a button" + image_generation → model makes a PICTURE of a button
+   841→ *   - "create a button" + web_search       → model "researches" buttons
+   842→ *   - "create a button" + text_to_speech   → model reads its announcement aloud
+   843→ *   - "create a button" + vision_ocr       → model calls OCR with no image (errors)
+   844→ *
+   845→ * Testing showed the model will misuse EVERY tool, including upload-only ones
+   846→ * (it calls vision_ocr even when no image was uploaded, gets an error, and
+   847→ * retries 5× until maxSteps). The ONLY reliable way to make "create a button"
+   848→ * produce button CODE is to offer ZERO SDK tools in build mode.
+   849→ *
+   850→ * ALL SDK tools are therefore excluded in build mode. They remain fully
+   851→ * available in discuss mode, where lookup/media/announcement behaviour is
+   852→ * appropriate. If a user wants to generate an image / search the web / read a
+   853→ * page, they should use discuss mode (or ask in discuss and switch to build
+   854→ * afterwards).
+   855→ */
+   856→const BUILD_MODE_EXCLUDED_TOOLS = new Set([
+   857→  'web_search',
+   858→  'page_reader',
+   859→  'text_to_speech',
+   860→  'image_generation',
+   861→  'image_search',
+   862→  'video_generation',
+   863→  'image_editing',
+   864→  'vision_ocr',
+   865→  'speech_to_text',
+   866→]);
+   867→
+   868→/**
+   869→ * Returns the subset of SDK tools the user has enabled. Reads the enabled-id
+   870→ * list (provided by api.chat.ts from the `sdkTools` cookie) and filters the
+   871→ * full tool set. If the cookie is absent or invalid, all default-enabled tools
+   872→ * are returned.
+   873→ *
+   874→ * `contextImages` is an optional list of base64 image data URLs extracted from
+   875→ * the conversation's user messages (uploaded images). It is passed through to
+   876→ * `buildSdkToolSet` so the `image_editing` tool can auto-detect the most
+   877→ * recently uploaded image when the AI omits the explicit `image` parameter.
+   878→ *
+   879→ * `chatMode` controls which tools are offered. In build mode, the abuse-prone
+   880→ * research/announce tools (web_search, page_reader, text_to_speech) are
+   881→ * excluded so the model is forced to write code instead of misusing them.
+   882→ */
+   883→export function getEnabledSdkTools(
+   884→  enabledIds: string[] | null | undefined,
+   885→  contextImages: string[] = [],
+   886→  chatMode?: 'discuss' | 'build',
+   887→): ToolSet {
+   888→  const full = buildSdkToolSet(contextImages);
+   889→
+   890→  let allowed: Set<string>;
+   891→
+   892→  if (!enabledIds || enabledIds.length === 0) {
+   893→    // Default: include all default-enabled tools.
+   894→    allowed = new Set(SDK_DEFAULT_ENABLED_IDS);
+   895→  } else {
+   896→    allowed = new Set(enabledIds);
+   897→  }
+   898→
+   899→  // In build mode, exclude the abuse-prone research/announce tools.
+   900→  if (chatMode === 'build') {
+   901→    for (const id of BUILD_MODE_EXCLUDED_TOOLS) {
+   902→      allowed.delete(id);
+   903→    }
+   904→  }
+   905→
+   906→  return Object.fromEntries(Object.entries(full).filter(([id]) => allowed.has(id)));
+   907→}
+   908→
+   909→/** Convenience: the list of tool IDs that the backend knows how to execute. */
+   910→export const SDK_EXECUTABLE_TOOL_IDS = SDK_TOOLS.map((t) => t.id);
+   911→

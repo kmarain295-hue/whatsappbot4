@@ -1,0 +1,641 @@
+.Workbench {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: var(--workbench-width);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bolt-elements-bg-depth-1);
+  border-left: 1px solid var(--bolt-elements-borderColor);
+  overflow: hidden;
+}
+
+/*
+ * Resize handle — a thin vertical strip pinned to the workbench's left edge.
+ * Anchored from the right (matching the workbench) and positioned via an
+ * inline `right: <width>px` so it tracks the user-resized width. When no
+ * override is set, it falls back to `right: var(--workbench-width)`.
+ * Wider hit area (8px) than visible bar (2px) so it's easy to grab.
+ */
+.WorkbenchResizer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: var(--workbench-width);
+  width: 8px;
+  margin-right: -4px;
+  z-index: calc(var(--z-workbench, 100) + 1);
+  cursor: col-resize;
+  background-color: transparent;
+  touch-action: none;
+  transition: background-color 0.15s ease;
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 2px;
+    background-color: var(--bolt-elements-borderColor);
+    transition: background-color 0.15s ease;
+  }
+
+  &:hover::after,
+  &:active::after {
+    background-color: var(--scheme-accent);
+  }
+}
+
+.WorkbenchHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--bolt-elements-borderColor);
+  background-color: var(--bolt-elements-bg-depth-2);
+  flex-shrink: 0;
+}
+
+.Tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.Tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--bolt-elements-textSecondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover {
+    color: var(--bolt-elements-textPrimary);
+    background-color: var(--bolt-elements-item-backgroundActive);
+  }
+
+  &.active {
+    color: var(--scheme-accent);
+    background-color: rgba(var(--scheme-accent-rgb), 0.1);
+  }
+
+  .TabIcon {
+    font-size: 14px;
+  }
+}
+
+.HeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/*
+ * Icon-only header buttons (more / search / shortcuts).
+ *
+ * Styled as tonal "squircle" buttons: solid dark-charcoal fill, subtle
+ * 1px border, high border-radius (continuous-curve look), light-gray icons.
+ * Fixed width so all three are exactly the same size, and deliberately
+ * narrower than the Run button (which is wider because it has a label).
+ */
+.HeaderIconButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  border: 1px solid var(--bolt-elements-borderColor);
+  background-color: var(--bolt-elements-bg-depth-3);
+  color: var(--bolt-elements-textSecondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    color: var(--bolt-elements-textPrimary);
+    background-color: var(--bolt-elements-bg-depth-4);
+    border-color: var(--bolt-elements-borderColorActive);
+  }
+}
+
+.RunButton {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 16px;
+  height: 30px;
+  border-radius: 10px;
+  border: 1px solid var(--scheme-accent-strong);
+  background-color: var(--scheme-accent-strong);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background-color: var(--scheme-accent);
+    border-color: var(--scheme-accent);
+  }
+
+  &:disabled {
+    cursor: progress;
+    opacity: 0.85;
+  }
+
+  &.running {
+    .RunButtonIcon {
+      animation: run-spin 0.8s linear infinite;
+    }
+  }
+}
+
+.RunButtonIcon {
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@keyframes run-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.PreviewRefreshButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--bolt-elements-textSecondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover:not(:disabled) {
+    color: var(--bolt-elements-textPrimary);
+    background-color: var(--bolt-elements-item-backgroundActive);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.WorkbenchBody {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ── Code view: movable canvas ───────────────────────────────────────────── */
+
+.CodeView {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.EditorPane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.MovableCanvas {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  background-color: var(--bolt-elements-bg-depth-1);
+  background-image: radial-gradient(
+    circle,
+    rgba(var(--scheme-accent-rgb), 0.28) 1.2px,
+    transparent 1.4px
+  );
+  background-size: 24px 24px;
+
+  &.Panning {
+    cursor: grabbing;
+  }
+}
+
+/* ── Preview view ────────────────────────────────────────────────────────── */
+
+.PreviewView {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.PreviewToolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--bolt-elements-borderColor);
+  background-color: var(--bolt-elements-bg-depth-2);
+  flex-shrink: 0;
+}
+
+.AddressBar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background-color: var(--bolt-elements-bg-depth-1);
+  border: 1px solid var(--bolt-elements-borderColor);
+  font-size: 12px;
+  color: var(--bolt-elements-textSecondary);
+
+  .AddressIcon {
+    font-size: 13px;
+    opacity: 0.7;
+  }
+}
+
+.PreviewBody {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background-color: var(--bolt-elements-bg-depth-1);
+  padding: 32px;
+  text-align: center;
+  gap: 14px;
+}
+
+.PreviewIcon {
+  font-size: 48px;
+  color: var(--scheme-accent);
+  opacity: 0.7;
+}
+
+.PreviewTitle {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--bolt-elements-textPrimary);
+}
+
+.PreviewText {
+  font-size: 13px;
+  color: var(--bolt-elements-textTertiary);
+  max-width: 360px;
+  line-height: 1.5;
+}
+
+.PreviewTextAccent {
+  color: var(--scheme-accent);
+  font-weight: 600;
+}
+
+.PreviewFrame {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background-color: white;
+}
+
+/* ── Mock running app (shown in Preview after clicking Run) ──────────────── */
+
+/*
+ * A white "browser viewport" container that wraps the mock app, so the
+ * preview reads as a real rendered app inside the workbench (white page on
+ * the dark workbench chrome) rather than another panel.
+ */
+.MockAppFrame {
+  flex: 1;
+  display: flex;
+  overflow: auto;
+  background-color: #ffffff;
+}
+
+/*
+ * The mock app's root — mirrors src/App.tsx from the sample file set:
+ * a full-height emerald→teal gradient with a centered column containing
+ * the app title, subtitle, and an interactive counter button.
+ */
+.MockAppRoot {
+  flex: 1;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  text-align: center;
+  gap: 16px;
+  background-image: linear-gradient(to bottom right, #10b981, #0d9488);
+  color: #ffffff;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+.MockAppTitle {
+  margin: 0;
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.MockAppSubtitle {
+  margin: 0;
+  font-size: 18px;
+  opacity: 0.9;
+}
+
+.MockAppButton {
+  margin-top: 16px;
+  padding: 12px 24px;
+  border-radius: 8px;
+  border: none;
+  background-color: rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+
+  &:hover {
+    background-color: rgba(255, 255, 255, 0.3);
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+/* ── Action steps bar (bottom horizontal scroll) ─────────────────────────── */
+
+.ActionStepsBar {
+  flex-shrink: 0;
+  height: 192px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--bolt-elements-borderColor);
+  background-color: var(--bolt-elements-bg-depth-2);
+}
+
+.ActionStepsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px 5px;
+  flex-shrink: 0;
+}
+
+.ActionStepsTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--bolt-elements-textSecondary);
+}
+
+.ActionStepsCount {
+  font-size: 10px;
+  color: var(--bolt-elements-textTertiary);
+}
+
+.ActionStepsScrollWrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  min-height: 0;
+  padding: 0 4px 8px;
+}
+
+.ActionStepsScroll {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.ScrollBtn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 96px;
+  border: 1px solid var(--bolt-elements-borderColor);
+  background-color: var(--bolt-elements-bg-depth-2);
+  color: var(--bolt-elements-textSecondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover:not(:disabled) {
+    color: var(--scheme-accent);
+    border-color: var(--scheme-accent);
+    background-color: rgba(var(--scheme-accent-rgb), 0.12);
+  }
+
+  &:disabled {
+    opacity: 0.25;
+    cursor: not-allowed;
+  }
+
+  &.ScrollLeft {
+    left: 4px;
+    border-radius: 6px 0 0 6px;
+  }
+
+  &.ScrollRight {
+    right: 4px;
+    border-radius: 0 6px 6px 0;
+  }
+}
+
+.ActionStepCard {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 176px;
+  height: 100%;
+  max-height: 148px;
+  padding: 10px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--bolt-elements-borderColor);
+  background-color: var(--bolt-elements-bg-depth-1);
+  transition: all 0.15s ease;
+
+  &:hover {
+    border-color: rgba(var(--scheme-accent-rgb), 0.5);
+    transform: translateY(-1px);
+  }
+
+  &.status_done {
+    .ActionStepIcon {
+      color: var(--scheme-accent);
+    }
+  }
+
+  &.status_running {
+    border-color: rgba(var(--scheme-accent-rgb), 0.45);
+    background-color: rgba(var(--scheme-accent-rgb), 0.07);
+  }
+
+  &.status_queued {
+    opacity: 0.55;
+  }
+
+  &.status_failed {
+    border-color: #ef4444;
+
+    .ActionStepIcon {
+      color: #ef4444;
+    }
+  }
+}
+
+.ActionStepIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background-color: var(--bolt-elements-bg-depth-2);
+  font-size: 18px;
+  color: var(--bolt-elements-textSecondary);
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.ActionStepBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ActionStepTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bolt-elements-textPrimary);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.ActionStepDetail {
+  font-size: 10.5px;
+  color: var(--bolt-elements-textTertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ActionStepStatus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+
+  .status_done & {
+    color: var(--scheme-accent);
+    background-color: rgba(var(--scheme-accent-rgb), 0.12);
+  }
+
+  .status_running & {
+    color: var(--scheme-accent);
+    background-color: rgba(var(--scheme-accent-rgb), 0.12);
+  }
+
+  .status_queued & {
+    color: var(--bolt-elements-textTertiary);
+    background-color: var(--bolt-elements-bg-depth-2);
+  }
+
+  .status_failed & {
+    color: #ef4444;
+    background-color: rgba(239, 68, 68, 0.12);
+  }
+}
+
+.ActionStepStatusIcon {
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+}
+
+.spin {
+  animation: wbk-spin 1s linear infinite;
+}
+
+@keyframes wbk-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -1,0 +1,831 @@
+     1→import type { ToolInvocationUIPart } from '@ai-sdk/ui-utils';
+     2→import { AnimatePresence, motion } from 'framer-motion';
+     3→import { memo, useMemo, useState, useEffect, useRef } from 'react';
+     4→import { createHighlighter, type BundledLanguage, type BundledTheme, type HighlighterGeneric } from 'shiki';
+     5→import { classNames } from '~/utils/classNames';
+     6→import {
+     7→  TOOL_EXECUTION_APPROVAL,
+     8→  TOOL_EXECUTION_DENIED,
+     9→  TOOL_EXECUTION_ERROR,
+    10→  TOOL_NO_EXECUTE_FUNCTION,
+    11→} from '~/utils/constants';
+    12→import { cubicEasingFn } from '~/utils/easings';
+    13→import { logger } from '~/utils/logger';
+    14→import { themeStore, type Theme } from '~/lib/stores/theme';
+    15→import { useStore } from '@nanostores/react';
+    16→import type { ToolCallAnnotation } from '~/types/context';
+    17→import { SdkToolResult } from './SdkToolResult';
+    18→
+    19→const highlighterOptions = {
+    20→  langs: ['json'],
+    21→  themes: ['light-plus', 'dark-plus'],
+    22→};
+    23→
+    24→const jsonHighlighter: HighlighterGeneric<BundledLanguage, BundledTheme> =
+    25→  import.meta.hot?.data.jsonHighlighter ?? (await createHighlighter(highlighterOptions));
+    26→
+    27→if (import.meta.hot) {
+    28→  import.meta.hot.data.jsonHighlighter = jsonHighlighter;
+    29→}
+    30→
+    31→/** Detects whether a tool result comes from an SDK-powered tool (has a `tool` field). */
+    32→function isSdkToolResult(result: any): boolean {
+    33→  return result !== null && typeof result === 'object' && typeof (result as { tool?: unknown }).tool === 'string';
+    34→}
+    35→
+    36→interface JsonCodeBlockProps {
+    37→  className?: string;
+    38→  code: string;
+    39→  theme: Theme;
+    40→}
+    41→
+    42→function JsonCodeBlock({ className, code, theme }: JsonCodeBlockProps) {
+    43→  let formattedCode = code;
+    44→
+    45→  try {
+    46→    if (typeof formattedCode === 'object') {
+    47→      formattedCode = JSON.stringify(formattedCode, null, 2);
+    48→    } else if (typeof formattedCode === 'string') {
+    49→      // Attempt to parse and re-stringify for formatting
+    50→      try {
+    51→        const parsed = JSON.parse(formattedCode);
+    52→        formattedCode = JSON.stringify(parsed, null, 2);
+    53→      } catch {
+    54→        // Leave as is if not JSON
+    55→      }
+    56→    }
+    57→  } catch (e) {
+    58→    // If parsing fails, keep original code
+    59→    logger.error('Failed to parse JSON', { error: e });
+    60→  }
+    61→
+    62→  return (
+    63→    <div
+    64→      className={classNames('text-xs rounded-md overflow-hidden mcp-tool-invocation-code', className)}
+    65→      dangerouslySetInnerHTML={{
+    66→        __html: jsonHighlighter.codeToHtml(formattedCode, {
+    67→          lang: 'json',
+    68→          theme: theme === 'dark' ? 'dark-plus' : 'light-plus',
+    69→        }),
+    70→      }}
+    71→      style={{
+    72→        padding: '0',
+    73→        margin: '0',
+    74→      }}
+    75→    ></div>
+    76→  );
+    77→}
+    78→
+    79→interface ToolInvocationsProps {
+    80→  toolInvocations: ToolInvocationUIPart[];
+    81→  toolCallAnnotations: ToolCallAnnotation[];
+    82→  addToolResult: ({ toolCallId, result }: { toolCallId: string; result: any }) => void;
+    83→}
+    84→
+    85→export const ToolInvocations = memo(({ toolInvocations, toolCallAnnotations, addToolResult }: ToolInvocationsProps) => {
+    86→  const theme = useStore(themeStore);
+    87→  const [showDetails, setShowDetails] = useState(true);
+    88→
+    89→  /*
+    90→   * Minimum time (ms) the pending progress card stays visible for each SDK
+    91→   * tool call, even when the tool's async execute() resolves almost
+    92→   * instantly.
+    93→   *
+    94→   * WHY: The AI SDK sends a `tool-call` chunk (state='call') and, when the
+    95→   * server-side execute() resolves, a `tool-result` chunk (state='result').
+    96→   * For fast tools (TTS can return in <300 ms) both chunks can land in the
+    97→   * same network packet, so `processDataStream` processes them in the same
+    98→   * JavaScript task and React 18's automatic batching collapses the two
+    99→   * state updates into a single render — the intermediate `state='call'` UI
+   100→   * (the pending card) is NEVER painted. The user sees the announce text
+   101→   * ("Generating speech…") jump straight to the finished audio card with no
+   102→   * visible "working…" step in between, which breaks the step-by-step agent
+   103→   * feel.
+   104→   *
+   105→   * FIX: We record the first-seen timestamp for every SDK toolCallId and
+   106→   * keep the pending card on screen for at least `MIN_PENDING_DISPLAY_MS`
+   107→   * after that, regardless of how quickly the result arrives. A timer
+   108→   * triggers a re-render when the minimum elapses so the result card can
+   109→   * replace the pending card at the right moment. For genuinely slow tools
+   110→   * (image generation, video generation) the pending card naturally stays
+   111→   * up for the full execute() duration — the minimum only affects fast tools.
+   112→   */
+   113→  const MIN_PENDING_DISPLAY_MS = 1200;
+   114→
+   115→  const sdkToolFirstSeenRef = useRef<Record<string, number>>({});
+   116→  const [minDisplayTick, setMinDisplayTick] = useState(0);
+   117→
+   118→  /*
+   119→   * Record first-seen timestamps for any NEW SDK tool invocations and
+   120→   * schedule a re-render after the minimum display time so the pending
+   121→   * card can be replaced by the result card.
+   122→   */
+   123→  useEffect(() => {
+   124→    const now = Date.now();
+   125→    let hasNew = false;
+   126→    let earliestNewAt = Infinity;
+   127→
+   128→    for (const inv of toolInvocations) {
+   129→      if (!isSdkToolName(inv.toolInvocation.toolName)) {
+   130→        continue;
+   131→      }
+   132→
+   133→      const id = inv.toolInvocation.toolCallId;
+   134→
+   135→      if (!(id in sdkToolFirstSeenRef.current)) {
+   136→        sdkToolFirstSeenRef.current[id] = now;
+   137→        hasNew = true;
+   138→        earliestNewAt = Math.min(earliestNewAt, now);
+   139→      }
+   140→    }
+   141→
+   142→    if (!hasNew) {
+   143→      return undefined;
+   144→    }
+   145→
+   146→    const remaining = MIN_PENDING_DISPLAY_MS - (Date.now() - earliestNewAt) + 50;
+   147→    const t = setTimeout(() => setMinDisplayTick((v) => v + 1), Math.max(remaining, 50));
+   148→
+   149→    return () => clearTimeout(t);
+   150→  }, [toolInvocations]);
+   151→
+   152→  const toggleDetails = () => {
+   153→    setShowDetails((prev) => !prev);
+   154→  };
+   155→
+   156→  /*
+   157→   * Split tool invocations into three groups:
+   158→   *
+   159→   * 1. SDK tool results — COMPLETED results from built-in AI tools (TTS, image
+   160→   *    generation, video generation, image search, etc.). These carry rich media
+   161→   *    (audio, images, video) that the user needs to see/play immediately. They
+   162→   *    are rendered in a prominent, ALWAYS-VISIBLE section — never collapsed.
+   163→   *
+   164→   * 2. SDK tool pending — built-in AI tools that are CURRENTLY RUNNING (their
+   165→   *    async execute() has not resolved yet). Rendered as a progress card with
+   166→   *    a spinner + human verb ("Generating speech…") so the user gets immediate
+   167→   *    feedback instead of staring at a blank chat while the tool works.
+   168→   *
+   169→   * 3. MCP tool invocations — calls and results from user-configured MCP servers.
+   170→   *    These include a pending-approval flow ("Run tool" / "Cancel") and are
+   171→   *    rendered in a collapsible panel (auto-expanded by default).
+   172→   */
+   173→  const sdkToolResults = useMemo(
+   174→    () =>
+   175→      toolInvocations.filter((inv) => {
+   176→        if (inv.toolInvocation.state !== 'result') {
+   177→          return false;
+   178→        }
+   179→
+   180→        if (!isSdkToolResult(inv.toolInvocation.result)) {
+   181→          return false;
+   182→        }
+   183→
+   184→        /*
+   185→         * Hold back the result card until the pending card has been visible
+   186→         * for at least MIN_PENDING_DISPLAY_MS. Without this, fast tools
+   187→         * (TTS, web_search) would jump straight from announce text to the
+   188→         * finished result with no visible "working…" step.
+   189→         */
+   190→        const firstSeen = sdkToolFirstSeenRef.current[inv.toolInvocation.toolCallId];
+   191→
+   192→        if (firstSeen && Date.now() - firstSeen < MIN_PENDING_DISPLAY_MS) {
+   193→          return false;
+   194→        }
+   195→
+   196→        return true;
+   197→      }),
+   198→
+   199→    /*
+   200→     * minDisplayTick is referenced implicitly via Date.now() — include it so
+   201→     * the memo recomputes when the minimum-display-time timer fires.
+   202→     */
+   203→    [toolInvocations, minDisplayTick],
+   204→  );
+   205→
+   206→  const sdkToolPending = useMemo(
+   207→    () =>
+   208→      toolInvocations.filter((inv) => {
+   209→        if (!isSdkToolName(inv.toolInvocation.toolName)) {
+   210→          return false;
+   211→        }
+   212→
+   213→        // Genuinely still running — always show pending card.
+   214→        if (inv.toolInvocation.state === 'call') {
+   215→          return true;
+   216→        }
+   217→
+   218→        /*
+   219→         * Result already arrived, but the pending card hasn't been visible
+   220→         * for the minimum display time yet. Keep showing the pending card
+   221→         * so the user perceives the step-by-step flow (announce → working →
+   222→         * result). The result card will replace this once the minimum
+   223→         * elapses (see the setTimeout in the useEffect above).
+   224→         */
+   225→        if (inv.toolInvocation.state === 'result') {
+   226→          const firstSeen = sdkToolFirstSeenRef.current[inv.toolInvocation.toolCallId];
+   227→
+   228→          if (firstSeen && Date.now() - firstSeen < MIN_PENDING_DISPLAY_MS) {
+   229→            return true;
+   230→          }
+   231→        }
+   232→
+   233→        return false;
+   234→      }),
+   235→
+   236→    /*
+   237→     * minDisplayTick is referenced implicitly via Date.now() — include it so
+   238→     * the memo recomputes when the minimum-display-time timer fires.
+   239→     */
+   240→    [toolInvocations, minDisplayTick],
+   241→  );
+   242→
+   243→  const mcpInvocations = useMemo(
+   244→    () =>
+   245→      toolInvocations.filter((inv) => {
+   246→        if (inv.toolInvocation.state === 'call') {
+   247→          /*
+   248→           * Pending call — only route to MCP approval flow if it is NOT an SDK
+   249→           * tool. SDK tools auto-execute on the server and get their own pending
+   250→           * progress card via `sdkToolPending` above.
+   251→           */
+   252→          return !isSdkToolName(inv.toolInvocation.toolName);
+   253→        }
+   254→
+   255→        // Result state — only keep if it's NOT an SDK tool result.
+   256→        return !isSdkToolResult(inv.toolInvocation.result);
+   257→      }),
+   258→    [toolInvocations],
+   259→  );
+   260→
+   261→  const toolCalls = useMemo(
+   262→    () => mcpInvocations.filter((inv) => inv.toolInvocation.state === 'call'),
+   263→    [mcpInvocations],
+   264→  );
+   265→
+   266→  const toolResults = useMemo(
+   267→    () => mcpInvocations.filter((inv) => inv.toolInvocation.state === 'result'),
+   268→    [mcpInvocations],
+   269→  );
+   270→
+   271→  const hasToolCalls = toolCalls.length > 0;
+   272→  const hasToolResults = toolResults.length > 0;
+   273→  const hasMcpTools = hasToolCalls || hasToolResults;
+   274→  const hasSdkResults = sdkToolResults.length > 0;
+   275→  const hasSdkPending = sdkToolPending.length > 0;
+   276→
+   277→  if (!hasMcpTools && !hasSdkResults && !hasSdkPending) {
+   278→    return null;
+   279→  }
+   280→
+   281→  return (
+   282→    <div className="flex flex-col gap-3 w-full">
+   283→      {hasSdkPending && <SdkToolPendingPanel toolInvocations={sdkToolPending} />}
+   284→      {hasSdkResults && <SdkToolResultsPanel toolInvocations={sdkToolResults} />}
+   285→      {hasMcpTools && (
+   286→        <div className="tool-invocation border border-bolt-elements-borderColor flex flex-col overflow-hidden rounded-lg w-full transition-border duration-150">
+   287→          <div className="flex">
+   288→            <button
+   289→              className="flex items-stretch bg-bolt-elements-background-depth-2 hover:bg-bolt-elements-artifacts-backgroundHover w-full overflow-hidden"
+   290→              onClick={toggleDetails}
+   291→              aria-label={showDetails ? 'Collapse details' : 'Expand details'}
+   292→            >
+   293→              <div className="p-2.5">
+   294→                <div className="i-ph:wrench text-xl text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary transition-colors"></div>
+   295→              </div>
+   296→              <div className="p-2.5 w-full text-left">
+   297→                <div className="w-full text-bolt-elements-textPrimary font-medium leading-5 text-sm">
+   298→                  Tool Invocations{' '}
+   299→                  {hasToolResults && (
+   300→                    <span className="w-full w-full text-bolt-elements-textSecondary text-xs mt-0.5">
+   301→                      ({toolResults.length} tool{hasToolResults ? 's' : ''} used)
+   302→                    </span>
+   303→                  )}
+   304→                </div>
+   305→              </div>
+   306→            </button>
+   307→            <AnimatePresence>
+   308→              {hasToolResults && (
+   309→                <motion.button
+   310→                  initial={{ width: 0 }}
+   311→                  animate={{ width: 'auto' }}
+   312→                  exit={{ width: 0 }}
+   313→                  transition={{ duration: 0.15, ease: cubicEasingFn }}
+   314→                  className="bg-bolt-elements-artifacts-background hover:bg-bolt-elements-artifacts-backgroundHover"
+   315→                  onClick={toggleDetails}
+   316→                >
+   317→                  <div className="p-2">
+   318→                    <div
+   319→                      className={`${showDetails ? 'i-ph:caret-up-bold' : 'i-ph:caret-down-bold'} text-xl text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary transition-colors`}
+   320→                    ></div>
+   321→                  </div>
+   322→                </motion.button>
+   323→              )}
+   324→            </AnimatePresence>
+   325→          </div>
+   326→          <AnimatePresence>
+   327→            {hasToolCalls && (
+   328→              <motion.div
+   329→                className="details"
+   330→                initial={{ height: 0 }}
+   331→                animate={{ height: 'auto' }}
+   332→                exit={{ height: '0px' }}
+   333→                transition={{ duration: 0.15 }}
+   334→              >
+   335→                <div className="bg-bolt-elements-artifacts-borderColor h-[1px]" />
+   336→
+   337→                <div className="px-3 py-3 text-left bg-bolt-elements-background-depth-2">
+   338→                  <ToolCallsList
+   339→                    toolInvocations={toolCalls}
+   340→                    toolCallAnnotations={toolCallAnnotations}
+   341→                    addToolResult={addToolResult}
+   342→                    theme={theme}
+   343→                  />
+   344→                </div>
+   345→              </motion.div>
+   346→            )}
+   347→
+   348→            {hasToolResults && showDetails && (
+   349→              <motion.div
+   350→                className="details"
+   351→                initial={{ height: 0 }}
+   352→                animate={{ height: 'auto' }}
+   353→                exit={{ height: '0px' }}
+   354→                transition={{ duration: 0.15 }}
+   355→              >
+   356→                <div className="bg-bolt-elements-artifacts-borderColor h-[1px]" />
+   357→
+   358→                <div className="p-5 text-left bg-bolt-elements-actions-background">
+   359→                  <ToolResultsList
+   360→                    toolInvocations={toolResults}
+   361→                    toolCallAnnotations={toolCallAnnotations}
+   362→                    theme={theme}
+   363→                  />
+   364→                </div>
+   365→              </motion.div>
+   366→            )}
+   367→          </AnimatePresence>
+   368→        </div>
+   369→      )}
+   370→    </div>
+   371→  );
+   372→});
+   373→
+   374→/*
+   375→ * Maps SDK tool IDs to a human-friendly label + icon for the prominent result
+   376→ * panel header. Keeps the UI readable ("Text to Speech" vs the raw id
+   377→ * "text_to_speech").
+   378→ *
+   379→ * `pendingVerb` is the present-continuous phrase shown on the in-progress card
+   380→ * while the tool's async execute() is running (e.g. "Generating speech…").
+   381→ */
+   382→const SDK_TOOL_META: Record<string, { label: string; icon: string; pendingVerb: string }> = {
+   383→  text_to_speech: { label: 'Text to Speech', icon: 'i-ph:speaker-high', pendingVerb: 'Generating speech' },
+   384→  speech_to_text: { label: 'Speech to Text', icon: 'i-ph:microphone', pendingVerb: 'Transcribing audio' },
+   385→  image_generation: { label: 'Image Generation', icon: 'i-ph:image', pendingVerb: 'Creating image' },
+   386→  image_editing: { label: 'Image Editing', icon: 'i-ph:pencil-simple-line', pendingVerb: 'Editing image' },
+   387→  image_search: { label: 'Image Search', icon: 'i-ph:images-square', pendingVerb: 'Searching images' },
+   388→  video_generation: {
+   389→    label: 'Video Generation',
+   390→    icon: 'i-ph:video-camera',
+   391→    pendingVerb: 'Generating video (this can take up to 2 minutes)',
+   392→  },
+   393→  vision_ocr: { label: 'Vision / OCR', icon: 'i-ph:eye', pendingVerb: 'Analysing image' },
+   394→  web_search: { label: 'Web Search', icon: 'i-ph:magnifying-glass', pendingVerb: 'Searching the web' },
+   395→  page_reader: { label: 'Web Reader', icon: 'i-ph:globe-stand', pendingVerb: 'Reading page' },
+   396→};
+   397→
+   398→/* True if a tool name belongs to one of the built-in SDK tools. */
+   399→function isSdkToolName(name: string | undefined): boolean {
+   400→  return !!name && Object.prototype.hasOwnProperty.call(SDK_TOOL_META, name);
+   401→}
+   402→
+   403→/*
+   404→ * Pulls a short, user-facing preview string out of the tool's args so the
+   405→ * pending card can show what is being worked on (e.g. the TTS input text or
+   406→ * the image prompt). Returns undefined when no useful snippet exists.
+   407→ */
+   408→function getArgsPreview(toolName: string, args: any): string | undefined {
+   409→  if (!args || typeof args !== 'object') {
+   410→    return undefined;
+   411→  }
+   412→
+   413→  const candidates: string[] = [];
+   414→
+   415→  switch (toolName) {
+   416→    case 'text_to_speech':
+   417→    case 'speech_to_text':
+   418→      if (typeof args.input === 'string') {
+   419→        candidates.push(args.input);
+   420→      }
+   421→
+   422→      if (typeof args.text === 'string') {
+   423→        candidates.push(args.text);
+   424→      }
+   425→
+   426→      break;
+   427→    case 'image_generation':
+   428→    case 'image_editing':
+   429→      if (typeof args.prompt === 'string') {
+   430→        candidates.push(args.prompt);
+   431→      }
+   432→
+   433→      break;
+   434→    case 'image_search':
+   435→      if (typeof args.query === 'string') {
+   436→        candidates.push(args.query);
+   437→      }
+   438→
+   439→      if (typeof args.prompt === 'string') {
+   440→        candidates.push(args.prompt);
+   441→      }
+   442→
+   443→      break;
+   444→    case 'video_generation':
+   445→      if (typeof args.prompt === 'string') {
+   446→        candidates.push(args.prompt);
+   447→      }
+   448→
+   449→      break;
+   450→    case 'vision_ocr':
+   451→      if (typeof args.prompt === 'string') {
+   452→        candidates.push(args.prompt);
+   453→      }
+   454→
+   455→      if (typeof args.imageUrl === 'string') {
+   456→        candidates.push(args.imageUrl);
+   457→      }
+   458→
+   459→      break;
+   460→    case 'web_search':
+   461→      if (typeof args.query === 'string') {
+   462→        candidates.push(args.query);
+   463→      }
+   464→
+   465→      if (typeof args.q === 'string') {
+   466→        candidates.push(args.q);
+   467→      }
+   468→
+   469→      break;
+   470→    case 'page_reader':
+   471→      if (typeof args.url === 'string') {
+   472→        candidates.push(args.url);
+   473→      }
+   474→
+   475→      break;
+   476→  }
+   477→
+   478→  const text = candidates.find((c) => c.trim().length > 0);
+   479→
+   480→  if (!text) {
+   481→    return undefined;
+   482→  }
+   483→
+   484→  return text.length > 160 ? text.slice(0, 157) + '…' : text;
+   485→}
+   486→
+   487→interface SdkToolPendingPanelProps {
+   488→  toolInvocations: ToolInvocationUIPart[];
+   489→}
+   490→
+   491→/*
+   492→ * Renders RUNNING SDK tool calls as progress cards. Mirrors the visual style
+   493→ * of `SdkToolResultsPanel` (same border, header, motion) but swaps the body
+   494→ * for a spinner + present-continuous verb ("Generating speech…") and an
+   495→ * optional snippet of the tool's args (e.g. the TTS input text). This gives
+   496→ * the user immediate "the AI is working on it" feedback during the multi-second
+   497→ * async execute() window instead of a blank chat.
+   498→ */
+   499→const SdkToolPendingPanel = memo(({ toolInvocations }: SdkToolPendingPanelProps) => {
+   500→  return (
+   501→    <div className="flex flex-col gap-3 w-full">
+   502→      {toolInvocations.map((tool, index) => {
+   503→        /*
+   504→         * Render the pending card for both `state='call'` (genuinely
+   505→         * running) AND `state='result'` (result already arrived but the
+   506→         * minimum display time hasn't elapsed yet — see the
+   507→         * `sdkToolPending` bucket logic above). In both cases we show the
+   508→         * spinner + verb so the user sees the "working…" step.
+   509→         */
+   510→        if (tool.toolInvocation.state !== 'call' && tool.toolInvocation.state !== 'result') {
+   511→          return null;
+   512→        }
+   513→
+   514→        const { toolName, args } = tool.toolInvocation;
+   515→        const meta = SDK_TOOL_META[toolName as string] || {
+   516→          label: toolName,
+   517→          icon: 'i-ph:wrench',
+   518→          pendingVerb: 'Working',
+   519→        };
+   520→        const preview = getArgsPreview(toolName as string, args);
+   521→
+   522→        return (
+   523→          <motion.div
+   524→            key={index}
+   525→            initial={{ opacity: 0, y: 10 }}
+   526→            animate={{ opacity: 1, y: 0 }}
+   527→            transition={{ duration: 0.2, ease: cubicEasingFn }}
+   528→            className="border border-bolt-elements-borderColor rounded-lg overflow-hidden bg-bolt-elements-background-depth-2"
+   529→          >
+   530→            <div className="flex items-center gap-2 px-4 py-1.5 bg-bolt-elements-background-depth-3 border-b border-bolt-elements-borderColor">
+   531→              <div className={`${meta.icon} text-base text-purple-500`} />
+   532→              <span className="text-sm font-medium text-bolt-elements-textPrimary">{meta.label}</span>
+   533→              <span className="text-xs text-bolt-elements-textTertiary ml-auto">Running…</span>
+   534→            </div>
+   535→            <div className="p-4 flex items-start gap-3">
+   536→              <div
+   537→                className="i-svg-spinners:90-ring-with-bg text-base text-purple-500 shrink-0 mt-0.5"
+   538→                aria-hidden="true"
+   539→              />
+   540→              <div className="min-w-0 flex-1">
+   541→                <div className="text-sm text-bolt-elements-textPrimary font-medium leading-5">{meta.pendingVerb}…</div>
+   542→                {preview && (
+   543→                  <div className="text-xs text-bolt-elements-textTertiary mt-1 break-words line-clamp-2">{preview}</div>
+   544→                )}
+   545→              </div>
+   546→            </div>
+   547→          </motion.div>
+   548→        );
+   549→      })}
+   550→    </div>
+   551→  );
+   552→});
+   553→
+   554→interface SdkToolResultsPanelProps {
+   555→  toolInvocations: ToolInvocationUIPart[];
+   556→}
+   557→
+   558→/*
+   559→ * Renders completed SDK tool results (audio, images, video, search results) in
+   560→ * a prominent, ALWAYS-VISIBLE section — never collapsed. Each result gets its
+   561→ * own labelled card so the user can immediately see and interact with the
+   562→ * output (play audio, view image, play video, click search results).
+   563→ */
+   564→const SdkToolResultsPanel = memo(({ toolInvocations }: SdkToolResultsPanelProps) => {
+   565→  return (
+   566→    <div className="flex flex-col gap-3 w-full">
+   567→      {toolInvocations.map((tool, index) => {
+   568→        if (tool.toolInvocation.state !== 'result') {
+   569→          return null;
+   570→        }
+   571→
+   572→        const { toolName, result } = tool.toolInvocation;
+   573→        const meta = SDK_TOOL_META[result?.tool as string] || { label: toolName, icon: 'i-ph:wrench' };
+   574→
+   575→        return (
+   576→          <motion.div
+   577→            key={index}
+   578→            initial={{ opacity: 0, y: 10 }}
+   579→            animate={{ opacity: 1, y: 0 }}
+   580→            transition={{ duration: 0.2, ease: cubicEasingFn }}
+   581→            className="border border-bolt-elements-borderColor rounded-lg overflow-hidden bg-bolt-elements-background-depth-2"
+   582→          >
+   583→            <div className="flex items-center gap-2 px-4 py-1.5 bg-bolt-elements-background-depth-3 border-b border-bolt-elements-borderColor">
+   584→              <div className={`${meta.icon} text-base text-purple-500`} />
+   585→              <span className="text-sm font-medium text-bolt-elements-textPrimary">{meta.label}</span>
+   586→              <span className="text-xs text-bolt-elements-textTertiary ml-auto">AI Tool Output</span>
+   587→            </div>
+   588→            <div className="p-2">
+   589→              <SdkToolResult result={result} />
+   590→            </div>
+   591→          </motion.div>
+   592→        );
+   593→      })}
+   594→    </div>
+   595→  );
+   596→});
+   597→
+   598→const toolVariants = {
+   599→  hidden: { opacity: 0, y: 20 },
+   600→  visible: { opacity: 1, y: 0 },
+   601→};
+   602→
+   603→interface ToolResultsListProps {
+   604→  toolInvocations: ToolInvocationUIPart[];
+   605→  toolCallAnnotations: ToolCallAnnotation[];
+   606→  theme: Theme;
+   607→}
+   608→
+   609→const ToolResultsList = memo(({ toolInvocations, toolCallAnnotations, theme }: ToolResultsListProps) => {
+   610→  return (
+   611→    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+   612→      <ul className="list-none space-y-4">
+   613→        {toolInvocations.map((tool, index) => {
+   614→          const toolCallState = tool.toolInvocation.state;
+   615→
+   616→          if (toolCallState !== 'result') {
+   617→            return null;
+   618→          }
+   619→
+   620→          const { toolName, toolCallId } = tool.toolInvocation;
+   621→
+   622→          const annotation = toolCallAnnotations.find((annotation) => {
+   623→            return annotation.toolCallId === toolCallId;
+   624→          });
+   625→
+   626→          const isErrorResult = [TOOL_NO_EXECUTE_FUNCTION, TOOL_EXECUTION_DENIED, TOOL_EXECUTION_ERROR].includes(
+   627→            tool.toolInvocation.result,
+   628→          );
+   629→
+   630→          return (
+   631→            <motion.li
+   632→              key={index}
+   633→              variants={toolVariants}
+   634→              initial="hidden"
+   635→              animate="visible"
+   636→              transition={{
+   637→                duration: 0.2,
+   638→                ease: cubicEasingFn,
+   639→              }}
+   640→            >
+   641→              <div className="flex items-center gap-1.5 text-xs mb-1">
+   642→                {isErrorResult ? (
+   643→                  <div className="text-lg text-bolt-elements-icon-error">
+   644→                    <div className="i-ph:x"></div>
+   645→                  </div>
+   646→                ) : (
+   647→                  <div className="text-lg text-bolt-elements-icon-success">
+   648→                    <div className="i-ph:check"></div>
+   649→                  </div>
+   650→                )}
+   651→                {annotation?.serverName && (
+   652→                  <>
+   653→                    <div className="text-bolt-elements-textSecondary text-xs">Server:</div>
+   654→                    <div className="text-bolt-elements-textPrimary font-semibold">{annotation.serverName}</div>
+   655→                  </>
+   656→                )}
+   657→              </div>
+   658→
+   659→              <div className="ml-6 mb-2">
+   660→                <div className="text-bolt-elements-textSecondary text-xs mb-1">
+   661→                  Tool: <span className="text-bolt-elements-textPrimary font-semibold">{toolName}</span>
+   662→                </div>
+   663→                {annotation?.toolDescription && (
+   664→                  <div className="text-bolt-elements-textSecondary text-xs mb-1">
+   665→                    Description:{' '}
+   666→                    <span className="text-bolt-elements-textPrimary font-semibold">{annotation.toolDescription}</span>
+   667→                  </div>
+   668→                )}
+   669→                <div className="text-bolt-elements-textSecondary text-xs mb-1">Parameters:</div>
+   670→                <div className="bg-[#FAFAFA] dark:bg-[#0A0A0A] p-3 rounded-md">
+   671→                  <JsonCodeBlock className="mb-0" code={JSON.stringify(tool.toolInvocation.args)} theme={theme} />
+   672→                </div>
+   673→                <div className="text-bolt-elements-textSecondary text-xs mt-3 mb-1">Result:</div>
+   674→                <div className="bg-[#FAFAFA] dark:bg-[#0A0A0A] p-3 rounded-md">
+   675→                  {isSdkToolResult(tool.toolInvocation.result) ? (
+   676→                    <SdkToolResult result={tool.toolInvocation.result} />
+   677→                  ) : (
+   678→                    <JsonCodeBlock className="mb-0" code={JSON.stringify(tool.toolInvocation.result)} theme={theme} />
+   679→                  )}
+   680→                </div>
+   681→              </div>
+   682→            </motion.li>
+   683→          );
+   684→        })}
+   685→      </ul>
+   686→    </motion.div>
+   687→  );
+   688→});
+   689→
+   690→interface ToolCallsListProps {
+   691→  toolInvocations: ToolInvocationUIPart[];
+   692→  toolCallAnnotations: ToolCallAnnotation[];
+   693→  addToolResult: ({ toolCallId, result }: { toolCallId: string; result: any }) => void;
+   694→  theme: Theme;
+   695→}
+   696→
+   697→const ToolCallsList = memo(({ toolInvocations, toolCallAnnotations, addToolResult }: ToolCallsListProps) => {
+   698→  const [expanded, setExpanded] = useState<{ [id: string]: boolean }>({});
+   699→
+   700→  // OS detection for shortcut display
+   701→  const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+   702→
+   703→  useEffect(() => {
+   704→    const expandedState: { [id: string]: boolean } = {};
+   705→    toolInvocations.forEach((inv) => {
+   706→      if (inv.toolInvocation.state === 'call') {
+   707→        expandedState[inv.toolInvocation.toolCallId] = true;
+   708→      }
+   709→    });
+   710→    setExpanded(expandedState);
+   711→  }, [toolInvocations]);
+   712→
+   713→  // Keyboard shortcut logic
+   714→  useEffect(() => {
+   715→    const handleKeyDown = (e: KeyboardEvent) => {
+   716→      // Ignore if focus is in an input/textarea/contenteditable
+   717→      const active = document.activeElement as HTMLElement | null;
+   718→
+   719→      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
+   720→        return;
+   721→      }
+   722→
+   723→      if (Object.keys(expanded).length === 0) {
+   724→        return;
+   725→      }
+   726→
+   727→      const openId = Object.keys(expanded).find((id) => expanded[id]);
+   728→
+   729→      if (!openId) {
+   730→        return;
+   731→      }
+   732→
+   733→      // Cancel: Cmd/Ctrl + Backspace
+   734→      if ((isMac ? e.metaKey : e.ctrlKey) && e.key === 'Backspace') {
+   735→        e.preventDefault();
+   736→        addToolResult({
+   737→          toolCallId: openId,
+   738→          result: TOOL_EXECUTION_APPROVAL.REJECT,
+   739→        });
+   740→      }
+   741→
+   742→      // Run tool: Cmd/Ctrl + Enter
+   743→      if ((isMac ? e.metaKey : e.ctrlKey) && (e.key === 'Enter' || e.key === 'Return')) {
+   744→        e.preventDefault();
+   745→        addToolResult({
+   746→          toolCallId: openId,
+   747→          result: TOOL_EXECUTION_APPROVAL.APPROVE,
+   748→        });
+   749→      }
+   750→    };
+   751→    window.addEventListener('keydown', handleKeyDown);
+   752→
+   753→    return () => window.removeEventListener('keydown', handleKeyDown);
+   754→  }, [expanded, addToolResult, isMac]);
+   755→
+   756→  return (
+   757→    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+   758→      <ul className="list-none space-y-4">
+   759→        {toolInvocations.map((tool, index) => {
+   760→          const toolCallState = tool.toolInvocation.state;
+   761→
+   762→          if (toolCallState !== 'call') {
+   763→            return null;
+   764→          }
+   765→
+   766→          const { toolName, toolCallId } = tool.toolInvocation;
+   767→          const annotation = toolCallAnnotations.find((annotation) => annotation.toolCallId === toolCallId);
+   768→
+   769→          return (
+   770→            <motion.li
+   771→              key={index}
+   772→              variants={toolVariants}
+   773→              initial="hidden"
+   774→              animate="visible"
+   775→              transition={{ duration: 0.2, ease: cubicEasingFn }}
+   776→            >
+   777→              <div className="bg-bolt-elements-background-depth-3 rounded-lg p-2">
+   778→                <div key={toolCallId} className="flex gap-1">
+   779→                  <div className="flex flex-col items-center ">
+   780→                    <span className="mr-auto font-light font-normal text-md text-bolt-elements-textPrimary rounded-md">
+   781→                      {toolName}
+   782→                    </span>
+   783→                    <span className="text-xs text-bolt-elements-textSecondary font-light break-words max-w-64">
+   784→                      {annotation?.toolDescription}
+   785→                    </span>
+   786→                  </div>
+   787→                  <div className="flex items-center justify-end gap-2 ml-auto">
+   788→                    <button
+   789→                      className={classNames(
+   790→                        'h-10 px-2.5 py-1.5 rounded-lg text-xs h-auto',
+   791→                        'bg-transparent',
+   792→                        'text-bolt-elements-textTertiary hover:text-bolt-elements-textPrimary',
+   793→                        'transition-all duration-200',
+   794→                        'flex items-center gap-2',
+   795→                      )}
+   796→                      onClick={() =>
+   797→                        addToolResult({
+   798→                          toolCallId,
+   799→                          result: TOOL_EXECUTION_APPROVAL.REJECT,
+   800→                        })
+   801→                      }
+   802→                    >
+   803→                      Cancel <span className="opacity-70 text-xs ml-1">{isMac ? '⌘⌫' : 'Ctrl+Backspace'}</span>
+   804→                    </button>
+   805→                    <button
+   806→                      className={classNames(
+   807→                        'h-10 inline-flex items-center gap-2 px-3 py-1.5 text-xs font-normal rounded-lg transition-colors',
+   808→                        'bg-bolt-elements-background-depth-2 border border-bolt-elements-borderColor',
+   809→                        'text-accent-500 hover:text-bolt-elements-textPrimary',
+   810→                        'disabled:opacity-50 disabled:cursor-not-allowed',
+   811→                      )}
+   812→                      onClick={() =>
+   813→                        addToolResult({
+   814→                          toolCallId,
+   815→                          result: TOOL_EXECUTION_APPROVAL.APPROVE,
+   816→                        })
+   817→                      }
+   818→                    >
+   819→                      Run tool <span className="opacity-70 text-xs ml-1">{isMac ? '⌘↵' : 'Ctrl+Enter'}</span>
+   820→                    </button>
+   821→                  </div>
+   822→                </div>
+   823→              </div>
+   824→            </motion.li>
+   825→          );
+   826→        })}
+   827→      </ul>
+   828→    </motion.div>
+   829→  );
+   830→});
+   831→
